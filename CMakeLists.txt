@@ -179,6 +179,7 @@ set(SOURCES
     core/PolygonLayerData.cpp
     core/Updater.cpp
     gui/MainWindow.cpp
+    gui/MessageConsole.cpp
     gui/ImageView.cpp
     gui/AboutDialog.cpp
     gui/ConfigDialog.cpp
@@ -231,7 +232,7 @@ set(SOURCES
     util/CagePerspectiveWarp.cpp
 )
 if(APPLE)
-    list(APPEND SOURCES util/MetalTransform.mm)
+    list(APPEND SOURCES util/MetalTransform.mm util/MacApplication.mm)
 else()
     list(APPEND SOURCES util/GlslTransform.cpp)
 endif()
@@ -241,6 +242,7 @@ set(HEADERS
     core/ImageProcessor.h
     core/PolygonLayerData.h
     gui/MainWindow.h
+    gui/MessageConsole.h
     gui/ImageView.h
     gui/ConfigDialog.h
     gui/LayerEditorView.h
@@ -333,6 +335,7 @@ target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt
 if(APPLE)
     # Metal Performance Shaders (GPU-accelerated transforms) + Accelerate (vImage SIMD)
     target_link_libraries(${PROJECT_NAME} PRIVATE
+        "-framework AppKit"
         "-framework Metal"
         "-framework MetalPerformanceShaders"
         "-framework Accelerate"

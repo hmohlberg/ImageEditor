@@ -156,7 +156,8 @@ QPolygonF cutPoints(const QJsonObject& polygonCommand)
     return pointsFromJson(points.toArray());
 }
 
-bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& cuts, int& invalidId)
+bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& cuts, int& invalidId,
+             bool bestEffort)
 {
     QSet<int> compactIds;
     for (const QJsonValue& value : project["layers"].toArray()) {
@@ -170,6 +171,7 @@ bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& 
     const QImage graySource = source.convertToFormat(QImage::Format_Grayscale8);
     const QJsonArray history = project["undoStack"].toArray();
     const auto cutRecipes = recipes(history, graySource.size());
+    bool allValid = true;
     for (int id : compactIds) {
         const auto recipe = cutRecipes.constFind(id);
         if (recipe != cutRecipes.cend()) {
@@ -180,10 +182,13 @@ bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& 
                 continue;
             }
         }
-        invalidId = id;
-        return false;
+        if (allValid)
+            invalidId = id;
+        allValid = false;
+        if (!bestEffort)
+            break;
     }
-    return true;
+    return allValid;
 }
 
 }

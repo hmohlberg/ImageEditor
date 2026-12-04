@@ -193,7 +193,7 @@ class ImageView : public QGraphicsView
     void scaleChanged( double scale );
     void lassoLayerAdded();
     void layerAdded();
-    void polygonHasLayer(bool hasLayer);
+    void polygonLayerStateChanged(bool hasPolygon, bool hasLayer);
     void polygonNeedsUpdate(bool needsUpdate);
     void viewportChanged(QRectF visibleScene, QRectF fullScene);
     void maskLoaded(int numClasses);

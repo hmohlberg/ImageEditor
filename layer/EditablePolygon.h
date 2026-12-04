@@ -83,7 +83,7 @@ class EditablePolygon : public QObject
     void setPolygon( const QPolygonF& poly );
 
     // --- State ---
-    void setLayer() { m_hasLayer = true; }
+    void setLayer(bool hasLayer = true) { m_hasLayer = hasLayer; }
     bool layer() const { return m_hasLayer; }
     void setName( const QString& name );
     /// @brief Returns true if the polygon is currently selected in the scene.

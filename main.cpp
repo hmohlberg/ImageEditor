@@ -48,6 +48,11 @@
 #include <iostream>
 #include <unistd.h>
 
+#ifdef Q_OS_MACOS
+#include "util/MacApplication.h"
+#include <QTimer>
+#endif
+
 #include "core/Config.h"
 #include "core/IMainSystem.h"
 #include "core/BatchMain.h"
@@ -59,6 +64,7 @@
 #endif
 
 #include "gui/MainWindow.h"
+#include "gui/MessageConsole.h"
 #include "core/version.h"
 #include "core/build_number.h"
 
@@ -737,10 +743,13 @@ static void printAbout( int argc, char* argv[] )
 // ---------------------- Main ----------------------
 int main( int argc, char *argv[] )
 {   
-    // --- prepare (required for Linux.Debian systems in batch mode) ---
-    if ( getenv("DISPLAY") == nullptr ) {
-      setenv("QT_QPA_PLATFORM", "offscreen", 1);
+#ifdef Q_OS_LINUX
+    // Keep headless Linux usable with no display server or explicit platform.
+    if (qEnvironmentVariableIsEmpty("DISPLAY") && qEnvironmentVariableIsEmpty("WAYLAND_DISPLAY") &&
+        qEnvironmentVariableIsEmpty("QT_QPA_PLATFORM")) {
+      qputenv("QT_QPA_PLATFORM", "offscreen");
     }
+#endif
     QImageReader::setAllocationLimit(0); // dangerous
     
     // --- check first for version / gui / batch options ---
@@ -1004,6 +1013,7 @@ int main( int argc, char *argv[] )
     }
     
     // --- gui processing ---
+    MessageConsole::startCapture();
     QApplication *app = new QApplication(argc, argv);
     app->setApplicationName("ImageEditor");
     app->setApplicationVersion(APP_VERSION);
@@ -1029,8 +1039,24 @@ int main( int argc, char *argv[] )
       // --- call main programm ---
       MainWindow w(parsedOptions);
       w.show();
+#ifdef Q_OS_MACOS
+      const bool launchedFromTerminal =
+          isatty(STDIN_FILENO) || isatty(STDOUT_FILENO) || isatty(STDERR_FILENO);
+      if (launchedFromTerminal && app->platformName() == QStringLiteral("cocoa") &&
+          qEnvironmentVariableIsEmpty("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM")) {
+        QTimer::singleShot(0, &w, [&w] {
+          // Wait until the window and its menus have been registered with AppKit.
+          activateMacApplication();
+          if (auto* modal = QApplication::activeModalWidget())
+            modal->activateWindow();
+          else
+            w.activateWindow();
+        });
+      }
+#endif
       result = app->exec();
     }
+    MessageConsole::stopCapture();
     _exit(result);
     // qInstallMessageHandler([](QtMsgType, const QMessageLogContext&, const QString&){});
     // return result;

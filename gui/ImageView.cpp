@@ -18,6 +18,7 @@
 #include "ImageView.h"
 #include "MainWindow.h"
 #include <QScopedValueRollback>
+#include <QSignalBlocker>
 #include <QApplication>
 
 #include "../core/Config.h"
@@ -657,74 +658,108 @@ void ImageView::removeOperationsByIndexUndoStack(const QString& name, int index)
 
 // ------------------------ Revoke delete layer -------------------------------------
 
-void ImageView::removeOperationsByIdUndoStack( int layerId )
+void ImageView::removeOperationsByIdUndoStack(int layerId)
 {
-  qCDebug(logEditor) << "ImageView::removeOperationsByIdUndoStack(): layerId =" << layerId;
-  {
-   if ( !m_undoStack ) {
-    return;
-   }
-   // Preserve colormap/brightness/contrast across the replay: individual commands'
-   // redo() or the applyDisplayAdjustments() calls triggered by indexChanged may
-   // interact with m_lut in unexpected ways. Saving here and restoring at the end
-   // guarantees the user-chosen display settings survive the delete operation.
-   const QVector<QRgb> savedLut        = m_lut;
-   const int           savedBrightness = m_brightness;
-   const int           savedContrast   = m_contrast;
-   const int oldIndex = m_undoStack->index();
-   std::vector<std::unique_ptr<AbstractCommand>> commandsToReplay;
-   commandsToReplay.reserve(oldIndex);
-   // Clone only commands that are currently applied.
-   // Commands after oldIndex are redo history and are intentionally discarded.
-   for ( int i = 0; i < oldIndex; ++i ) {
-    const auto* cmd = dynamic_cast<const AbstractCommand*>(m_undoStack->command(i));
-    if ( !cmd ) {
-      qWarning() << "ImageView::removeOperationsByIdUndoStack(): Cannot rebuild undo stack: command is not AbstractCommand at index" << i;
-      return;
+    if (!m_undoStack || layerId <= 0)
+        return;
+
+    QList<QUndoCommand*> obsolete;
+    QList<EditablePolygonCommand*> detachedPolygons;
+    QList<AbstractCommand*> movesToDisable;
+    for (int i = 0; i < m_undoStack->count(); ++i) {
+        auto* command = const_cast<QUndoCommand*>(m_undoStack->command(i));
+        if (auto* polygon = dynamic_cast<EditablePolygonCommand*>(command);
+            polygon && polygon->childLayerId() == layerId && polygon->layer()->id() != layerId) {
+            detachedPolygons.append(polygon);
+            continue;
+        }
+        if (const auto* edit = dynamic_cast<const AbstractCommand*>(command)) {
+            if (edit->concernsLayer(layerId))
+                obsolete.append(command);
+            continue;
+        }
+
+        QList<AbstractCommand*> related;
+        for (int child = 0; child < command->childCount(); ++child) {
+            auto* edit = dynamic_cast<AbstractCommand*>(const_cast<QUndoCommand*>(command->child(child)));
+            if (edit && edit->concernsLayer(layerId))
+                related.append(edit);
+        }
+        if (related.isEmpty())
+            continue;
+        if (related.size() == command->childCount()) {
+            obsolete.append(command);
+            continue;
+        }
+        // A grouped move can contain other layers. Disable only this layer's move.
+        for (auto* edit : related) {
+            if (!dynamic_cast<MoveLayerCommand*>(edit)) {
+                IMainSystem::instance()->showMessage(tr("Cannot revert layer %1 because a grouped operation also affects another layer.").arg(layerId), 1);
+                return;
+            }
+            movesToDisable.append(edit);
+        }
     }
-    if ( cmd->concernsLayer(layerId) ) {
-      continue;
+
+    const QVector<QRgb> savedLut = m_lut;
+    const int savedBrightness = m_brightness;
+    const int savedContrast = m_contrast;
+    const QScopedValueRollback<bool> preventPolygonNavigation(m_navigatingPolygonStack, true);
+    const QScopedValueRollback<bool> deferDisplayAdjustments(m_suppressIndexChangedAdjustments, true);
+    {
+        const QSignalBlocker blocker(m_undoStack);
+        m_undoStack->setIndex(0);
     }
-    auto* cloned = cmd->clone();
-    if ( !cloned ) {
-      qWarning() << "ImageView::removeOperationsByIdUndoStack(): Cannot rebuild undo stack: clone failed at index" << i;
-      return;
+    m_lastIndex = 0;
+
+    // Qt drops obsolete commands while redoing the stack and keeps the original
+    // objects for surviving commands, including polygon edits and warp state.
+    for (auto* command : obsolete)
+        command->setObsolete(true);
+    for (auto* move : movesToDisable)
+        move->markDeleted(true);
+    for (auto* polygon : detachedPolygons) {
+        polygon->setChildLayerId(-1);
+        polygon->model()->setLayer(false);
+        for (const auto& model : std::as_const(m_editablePolygons)) {
+            if (model && model->name() == polygon->name())
+                model->setLayer(false);
+        }
     }
-    qDebug() << cloned->type();
-    commandsToReplay.emplace_back(cloned);
-   }
-   // Undo through QUndoStack, not by calling QUndoCommand::undo() directly.
-   // This keeps the stack index and Qt's internal state consistent.
-   m_undoStack->setIndex(0);
-   // Now it is safe to delete the old command objects.
-   m_undoStack->clear();
-   // Mark layer as deleted and hide its scene item before replaying remaining
-   // commands. setIndex(0) above called DeleteLayerCommand::undo() which made
-   // the item visible again; without hiding it here the layer would remain
-   // composited over the restored image during and after the replay.
-   for ( auto* layer : m_layers ) {
-    if ( layer && layer->id() == layerId ) {
-      layer->m_deleted = true;
-      if ( auto* li = dynamic_cast<LayerItem*>(layer->m_item) ) {
-          li->setVisible(false);
-          li->setInActive(true);
-      }
-      break;
+    for (auto* layer : m_layers) {
+        if (!layer || layer->id() != layerId)
+            continue;
+        layer->m_deleted = true;
+        if (auto* item = dynamic_cast<LayerItem*>(layer->m_item)) {
+            if (m_selectedLayer == item)
+                m_selectedLayer = nullptr;
+            if (m_selectedCageLayer == item)
+                m_selectedCageLayer = nullptr;
+            if (m_selectedLayers.removeOne(item))
+                item->setMultiSelected(false);
+            item->setCageWarpCommand(nullptr);
+            item->setVisible(false);
+            item->setInActive(true);
+        }
+        break;
     }
-   }
-   // Rebuild the stack. push() calls redo(), which is intended here:
-   // we are reconstructing the current document state from the base state.
-   for ( auto& command : commandsToReplay ) {
-     m_undoStack->push(command.release());
-   }
-   // Restore the display settings saved at the top and apply them so the
-   // scene reflects the correct colormap regardless of what individual
-   // command redo()s may have done to m_lut during replay.
-   m_lut        = savedLut;
-   m_brightness = savedBrightness;
-   m_contrast   = savedContrast;
-   applyDisplayAdjustments();
-  }
+
+    // Selecting a history row can move the stack index. Restore all surviving
+    // edits, including those after the row from which Revert was invoked.
+    m_undoStack->resetClean();
+    m_undoStack->setIndex(m_undoStack->count());
+
+    for (auto* polygon : detachedPolygons) {
+        polygon->setVisible(true);
+        if (polygon->model()->index() == m_polygonIndex) {
+            emit polygonLayerStateChanged(true, false);
+            emit polygonNeedsUpdate(false);
+        }
+    }
+    m_lut = savedLut;
+    m_brightness = savedBrightness;
+    m_contrast = savedContrast;
+    applyDisplayAdjustments();
 }
 
 // ------------------------ Mask layer -------------------------------------
@@ -3340,41 +3375,24 @@ void ImageView::setPolygonIndex( quint8 index, bool doUpdate )
       }
      }
      
-    // Notify MainWindow whether the selected polygon already has a layer
-    // (so the toolbar button can show "Create" vs. "Update")
-    {
-      bool hasLayer = false;
-      for ( EditablePolygon* polygon : m_editablePolygons ) {
-        if ( polygon && polygon->index() == (int)index )
-          hasLayer = polygon->layer();
+    const EditablePolygonCommand* selectedPolygon = nullptr;
+    int targetStackIndex = -1;
+    for (int i = m_undoStack->count() - 1; i >= 0; --i) {
+      const auto* cmd = dynamic_cast<const EditablePolygonCommand*>(m_undoStack->command(i));
+      if (cmd && cmd->name() == polyName) {
+        selectedPolygon = cmd;
+        targetStackIndex = i;
+        break;
       }
-      emit polygonHasLayer(hasLayer);
     }
 
-    // Navigate the undo stack to the EditablePolygonCommand for this polygon so
-    // that the image state (layer positions etc.) matches the polygon's position,
-    // exactly as history-view selection does.  Guard against the re-entrant call
-    // that indexChanged triggers via activePolygon() → setCurrentIndex().
-    if (!m_navigatingPolygonStack) {
-      int targetStackIndex = -1;
-      for (int i = 0; i < m_undoStack->count(); ++i) {
-        const auto* cmd = dynamic_cast<const EditablePolygonCommand*>(m_undoStack->command(i));
-        if (cmd && cmd->name() == polyName)
-          targetStackIndex = i;  // keep last match
-      }
-      if (targetStackIndex >= 0) {
-        m_navigatingPolygonStack = true;
-        m_undoStack->setIndex(targetStackIndex + 1);
-        m_navigatingPolygonStack = false;
-        // Selecting an existing polygon disables "Create new polygon": the user
-        // cannot draw a new polygon while viewing a mid-history state.
-        // Intermediate indexChanged handlers may have changed button states, so
-        // re-apply mode -2 unconditionally after navigation completes.
-        MainWindow *mainWindow = dynamic_cast<MainWindow*>(m_parent);
-        if (mainWindow)
-          mainWindow->setPolygonOperationMode(-2);
-      }
+    // Show the polygon in its original history context.
+    if (selectedPolygon && !m_navigatingPolygonStack) {
+      const QScopedValueRollback<bool> preventRecursiveNavigation(m_navigatingPolygonStack, true);
+      m_undoStack->setIndex(targetStackIndex + 1);
     }
+    if (!m_polygonEnabled || !m_activePolygon)
+      emit polygonLayerStateChanged(selectedPolygon != nullptr, selectedPolygon && selectedPolygon->childLayerId() > 0);
   }
 }
 
@@ -3491,7 +3509,7 @@ void ImageView::deletePolygon(const QString& name)
       mw->setPolygonOperationMode(-1);
       mw->updateLayerList();
     }
-    emit polygonHasLayer(false);
+    emit polygonLayerStateChanged(false, false);
     emit polygonNeedsUpdate(false);
   }
 }
@@ -3598,16 +3616,6 @@ void ImageView::createPolygonLayer()
 {
   qCDebug(logEditor) << "ImageView::createPolygonLayer(): polygonIndex =" << m_polygonIndex;
   {
-    // If a layer already exists for this polygon, update it instead
-    for ( int i=0; i<m_editablePolygons.size(); i++ ) {
-      if ( m_editablePolygons[i]->index() == m_polygonIndex ) {
-        if ( m_editablePolygons[i]->layer() ) {
-          updatePolygonLayer();
-          return;
-        }
-        m_editablePolygons[i]->setLayer();
-      }
-    }
     // Close any open active polygon before creating the layer
     if ( m_activePolygon != nullptr ) {
       LayerItem *layer = baseLayer();
@@ -3625,20 +3633,31 @@ void ImageView::createPolygonLayer()
       qWarning() << "ImageView::createPolygonLayer(): No polygon " << m_polygonIndex << " found";
       return;
     }
+    if (polyCmd->childLayerId() > 0) {
+      updatePolygonLayer();
+      return;
+    }
     qCDebug(logEditor) << "ImageView::createPolygonLayer(): polygon name =" << polyCmd->name();
     EditablePolygon *editablePolygon = polyCmd->model();
     if ( editablePolygon != nullptr ) {
+      // Polygon selection can rewind history for preview. Keep later edits
+      // before pushing the replacement cut, which would discard the redo tail.
+      {
+        const QScopedValueRollback<bool> preventPolygonNavigation(m_navigatingPolygonStack, true);
+        m_undoStack->setIndex(m_undoStack->count());
+      }
       LassoCutCommand *layerCut = createNewLayer(editablePolygon->polygon(),
                                                   QString("%1 Layer").arg(polyCmd->name()));
       if ( layerCut != nullptr ) {
         layerCut->setController(polyCmd);
+        editablePolygon->setLayer();
         editablePolygon->setVisible(false);
         polyCmd->setChildLayerId(layerCut->layerId());
         connect(editablePolygon, &EditablePolygon::changed, this, [this, polyCmd](){
           if ( polyCmd->childLayerId() >= 0 )
             emit polygonNeedsUpdate(true);
         });
-        emit polygonHasLayer(true);
+        emit polygonLayerStateChanged(true, true);
         emit polygonNeedsUpdate(false);
       }
       emit lassoLayerAdded();

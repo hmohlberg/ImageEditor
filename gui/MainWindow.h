@@ -142,7 +142,7 @@ class MainWindow : public QMainWindow, public IMainSystem
     void createDockWidgets();
     void createActions();
     void createToolbars();
-    void createStatusbar();
+    void createStatusbar(bool debugMessages, bool verboseMessages);
     void createIcons();
     
     void hideAllLayerToolbars();
@@ -173,6 +173,7 @@ class MainWindow : public QMainWindow, public IMainSystem
     QDockWidget*    m_layerDock      = nullptr;
     QDockWidget*    m_historyDock    = nullptr;
     QDockWidget*    m_histogramDock  = nullptr;
+    QDockWidget*    m_messageConsoleDock = nullptr;
     QListWidget*    m_layerList      = nullptr;
     OverviewWidget* m_overviewWidget = nullptr;
     HistogramWidget* m_histogramWidget = nullptr;

@@ -33,6 +33,7 @@ class DeleteUndoEntryCommand : public AbstractCommand
     
     QString type() const override { return "DeleteUndoEntry"; }
     LayerItem* layer() const override { return m_layer; }
+    bool concernsLayer(int layerId) const override { return m_layerId == layerId; }
     int id() const override { return 1155; }
 
     void redo() override;

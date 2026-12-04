@@ -43,6 +43,8 @@ QPolygonF pointsFromJson(const QJsonArray& points);
 QImage extract(const QImage& source, const QPolygonF& polygon, const QRect& bounds);
 QImage binaryMask(const QImage& cut);
 bool samePixels(const QImage& first, const QImage& second);
-bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& cuts, int& invalidId);
+// Best effort keeps the successfully rebuilt layers and reports failure if any were skipped.
+bool rebuild(const QJsonObject& project, const QImage& source, QHash<int, Cut>& cuts, int& invalidId,
+             bool bestEffort = false);
 
 }

@@ -452,7 +452,8 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
     }
     QHash<int, PolygonLayerData::Cut> polygonCuts;
     int invalidPolygonLayer = -1;
-    if (!PolygonLayerData::rebuild(root, m_image, polygonCuts, invalidPolygonLayer)) {
+    if (!PolygonLayerData::rebuild(root, m_image, polygonCuts, invalidPolygonLayer,
+                                   /*bestEffort=*/processHistory) && !processHistory) {
         qWarning() << "Could not rebuild polygon layer from the project history:" << invalidPolygonLayer;
         return false;
     }
@@ -499,16 +500,31 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
               layerObj["y"] = polygonCut->bounds.y();
           }
           updatedLayers.append(layerObj);
+        } else if (PolygonLayerData::isCompact(layerObj)) {
+          qWarning() << "Skipping layer" << name << "with ID" << id
+                     << "because it could not be rebuilt from the polygon history.";
         } else if ( layerObj.contains("data") ) {
          LayerItem* newLayer = nullptr;
          QString imgBase64 = layerObj["data"].toString();
          QByteArray ba = QByteArray::fromBase64(imgBase64.toUtf8());
          QImage mask;
-         if (!mask.loadFromData(ba, "PNG") && !processHistory) {
-             qWarning() << "Could not decode embedded image for layer:" << id;
-             return false;
+         if (!mask.loadFromData(ba, "PNG")) {
+             qWarning().noquote() << QStringLiteral("Could not decode the embedded PNG for layer \"%1\" (ID %2).")
+                                         .arg(name, QString::number(id));
+             if (!processHistory)
+                 return false;
+             continue;
          }
          bool isBinaryMask = layerObj.value("binaryMask").toBool(false);
+         if (isBinaryMask && creator != "Inpainting" && mask.depth() != 8) {
+             mask.convertTo(QImage::Format_Grayscale8);
+             if (mask.isNull()) {
+                 qWarning() << "Could not convert the binary mask for layer" << name << "with ID" << id;
+                 if (!processHistory)
+                     return false;
+                 continue;
+             }
+         }
          int x = layerObj.value("x").toInt(-1);
          int y = layerObj.value("y").toInt(-1);
          if ( !(  x > 0 && y > 0 ) ) {
@@ -590,8 +606,13 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
              }
          }
          // build new json stack
-         if ( !isBinaryMask && creator != "Inpainting" ) {
-          layerObj["data"] = newLayer->getAlphaMaskData();
+         if (!processHistory && !isBinaryMask && creator != "Inpainting") {
+          const QString data = newLayer->getAlphaMaskData();
+          if (data.isEmpty()) {
+              qWarning() << "Could not encode the mask for layer" << name << "with ID" << id;
+              return false;
+          }
+          layerObj["data"] = data;
           layerObj["binaryMask"] = true;
           layerObj["x"] = x;
           layerObj["y"] = y;

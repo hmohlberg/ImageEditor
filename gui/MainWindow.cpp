@@ -18,6 +18,7 @@
 #include "MainWindow.h"
 #include "ImageView.h"
 #include "ConfigDialog.h"
+#include "MessageConsole.h"
 #include "../util/CursorUtil.h"
 #include "OverviewWidget.h"
 #include "HistogramWidget.h"
@@ -108,10 +109,13 @@ static void alphaBleedImage( QImage& img )
 #include <QMenuBar>
 #include <QToolBar>
 #include <QStatusBar>
+#include <QStyle>
 #include <QAction>
 #include <QCheckBox>
 #include <QHBoxLayout>
 #include <QFileDialog>
+#include <QSaveFile>
+#include <QSet>
 #include <QLabel>
 #include <QPixmap>
 #include <QPainter>
@@ -276,7 +280,8 @@ MainWindow::MainWindow( const QJsonObject& options, QWidget* parent ) : QMainWin
 
     // >>>
     createActions();
-    createStatusbar();
+    createStatusbar(options.value("debug").toBool() || EditorStyle::instance().isLoggingEnabled(),
+                    options.value("verbose").toBool());
     createToolbars();
     createDockWidgets();
     if ( options.value("showDocks").toBool() || EditorStyle::instance().showDocksAtStartup() ) {
@@ -1363,7 +1368,8 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
     entry["version"]  = QCoreApplication::applicationVersion();
     if ( !name.isEmpty() )    entry["name"]    = name;
     if ( !comment.isEmpty() ) entry["comment"] = comment;
-    m_saveHistory.append(entry);
+    QJsonArray saveHistory = m_saveHistory;
+    saveHistory.append(entry);
 
     QUndoStack* undoStack = m_imageView->undoStack();
     const bool compact = EditorStyle::instance().compactPolygonLayers() && m_layerItem;
@@ -1398,6 +1404,16 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
     }
 
     QJsonArray layerArray;
+    QSet<int> savedLayerIds;
+    QSet<int> skippedLayerIds;
+    QList<QJsonObject> duplicates;
+    const auto warnSkippedLayer = [&](const QJsonObject& layer, const QString& reason) {
+        const int id = layer["id"].toInt();
+        const QString message = tr("Skipped layer \"%1\" (ID %2) because %3.")
+            .arg(layer["name"].toString(), QString::number(id), reason);
+        qWarning().noquote() << message;
+        skippedLayerIds.insert(id);
+    };
     
     // --- Main Layer ---
     if ( m_layerItem != nullptr ) {
@@ -1412,11 +1428,14 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
      if ( m_saveImageDataInProjectFile ) {
       QByteArray ba;
       QBuffer buffer(&ba);
-      buffer.open(QIODevice::WriteOnly);
-      m_layerItem->originalImage().save(&buffer,"PNG");
+      if (!buffer.open(QIODevice::WriteOnly) || !m_layerItem->originalImage().save(&buffer, "PNG") || ba.isEmpty()) {
+        showMessage(tr("Could not encode the main image as PNG."), 1);
+        return false;
+      }
       mainObj["data"] = QString::fromUtf8(ba.toBase64());
      }
      layerArray.append(mainObj);
+     savedLayerIds.insert(0);
     }
     
     // --- Layers ---
@@ -1434,7 +1453,7 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
            layerObj["srcLayerId"] = layer->m_srcLayerId;
            layerObj["opacity"] = layer->opacity();
            layerObj["creator"] = layer->creator();
-           layerArray.append(layerObj);
+           duplicates.append(layerObj);
            continue;
          }
          const auto* cut = polygonCuts.value(layer->id());
@@ -1470,68 +1489,98 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
                 layerObj["opacity"] = layer->opacity();
                 layerObj["creator"] = layer->creator();
                 layerArray.append(layerObj);
+                savedLayerIds.insert(layer->id());
                 continue;
             }
          }
-         // Inpainting layers: embed PNG directly, always store position
-         if ( layer->creator() == "Inpainting" ) {
-           QByteArray ba;
-           QBuffer buffer(&ba);
-           buffer.open(QIODevice::WriteOnly);
-           layer->m_image.save(&buffer, "PNG");
-           layerObj["data"]      = QString::fromUtf8(ba.toBase64());
-           layerObj["x"]         = layer->m_bounds.x();
-           layerObj["y"]         = layer->m_bounds.y();
-           layerObj["width"]     = layer->m_bounds.width();
-           layerObj["height"]    = layer->m_bounds.height();
-           if ( !layer->m_modelName.isEmpty() )
-               layerObj["model"] = layer->m_modelName;
-         } else {
-           bool binaryMasking = layer->m_bounds.isNull() ? false : EditorStyle::instance().binaryMasking();
-           QByteArray ba;
-           QBuffer buffer(&ba);
-           buffer.open(QIODevice::WriteOnly);
-           if ( binaryMasking ) {
-            if ( !layer->m_binaryMask ) {
-              QImage alphaImage = layer->m_image.convertToFormat(QImage::Format_Alpha8);
-              QImage indexedImage = alphaImage.convertToFormat(QImage::Format_Indexed8);
-              QList<QRgb> palette;
-              for ( int i = 0; i < 256; ++i ) {
-               if ( i == 0 )
-                palette.append(qRgba(0, 0, 0, 255));
-               else
-                palette.append(qRgba(255, 255, 255, 255));
-              }
-              indexedImage.setColorTable(palette);
-              for ( int y = 0; y < indexedImage.height(); ++y ) {
-               uchar *pixels = indexedImage.scanLine(y);
-               for ( int x = 0; x < indexedImage.width(); ++x )
-                pixels[x] = (pixels[x] > 0) ? 255 : 0;
-              }
-              indexedImage.save(&buffer, "PNG");
-            } else {
-             layer->m_image.save(&buffer, "PNG");
-            }
-           } else {
-            layer->m_image.save(&buffer, "PNG");
-            binaryMasking = false;
-           }
-           layerObj["data"]        = QString::fromUtf8(ba.toBase64());
-           layerObj["binaryMask"]  = binaryMasking;
-           if ( binaryMasking ) {
+         QImage image = layer->m_image;
+         if (image.isNull()) {
+             warnSkippedLayer(layerObj, tr("it has no image data"));
+             continue;
+         }
+         const bool inpainting = layer->creator() == "Inpainting";
+         const bool binaryMasking = !inpainting && !layer->m_bounds.isNull() &&
+                                    EditorStyle::instance().binaryMasking();
+         if (binaryMasking && !layer->m_binaryMask) {
+             image = image.convertToFormat(QImage::Format_Alpha8).convertToFormat(QImage::Format_Indexed8);
+             if (!image.isNull()) {
+                 QList<QRgb> palette(256, qRgb(255, 255, 255));
+                 palette[0] = qRgb(0, 0, 0);
+                 image.setColorTable(palette);
+                 for (int y = 0; y < image.height(); ++y) {
+                     uchar* pixels = image.scanLine(y);
+                     for (int x = 0; x < image.width(); ++x)
+                         pixels[x] = pixels[x] > 0 ? 255 : 0;
+                 }
+             }
+         }
+
+         QByteArray png;
+         QBuffer buffer(&png);
+         if (!buffer.open(QIODevice::WriteOnly) || !image.save(&buffer, "PNG") || png.isEmpty()) {
+             warnSkippedLayer(layerObj, tr("its image could not be encoded as PNG"));
+             continue;
+         }
+         layerObj["data"] = QString::fromLatin1(png.toBase64());
+         if (!inpainting)
+             layerObj["binaryMask"] = binaryMasking;
+         if (inpainting || binaryMasking) {
              layerObj["x"] = layer->m_bounds.x();
              layerObj["y"] = layer->m_bounds.y();
-           }
+         }
+         if (inpainting) {
+             layerObj["width"] = layer->m_bounds.width();
+             layerObj["height"] = layer->m_bounds.height();
+             if (!layer->m_modelName.isEmpty())
+                 layerObj["model"] = layer->m_modelName;
          }
         }
         layerObj["opacity"] = layer->opacity();
         layerObj["creator"] = layer->creator();
         layerArray.append(layerObj);
+        savedLayerIds.insert(layer->id());
     }
     pristineSource = QImage();
 
+    // Write copies after their sources so the loader can resolve chains of copies.
+    while (!duplicates.isEmpty()) {
+        QList<QJsonObject> unresolved;
+        for (const QJsonObject& layer : duplicates) {
+            const int sourceId = layer["srcLayerId"].toInt();
+            if (savedLayerIds.contains(sourceId)) {
+                layerArray.append(layer);
+                savedLayerIds.insert(layer["id"].toInt());
+            } else {
+                unresolved.append(layer);
+            }
+        }
+        if (unresolved.size() == duplicates.size()) {
+            for (const QJsonObject& layer : unresolved)
+                warnSkippedLayer(layer, tr("its source layer (ID %1) could not be saved").arg(layer["srcLayerId"].toInt()));
+            break;
+        }
+        duplicates = std::move(unresolved);
+    }
+
+    if (!skippedLayerIds.isEmpty()) {
+        QJsonArray validHistory;
+        for (const QJsonValue& value : undoArray) {
+            QJsonObject command = value.toObject();
+            if (skippedLayerIds.contains(command["layerId"].toInt(-1)) ||
+                skippedLayerIds.contains(command["originalLayerId"].toInt(-1)) ||
+                skippedLayerIds.contains(command["newLayerId"].toInt(-1)) ||
+                skippedLayerIds.contains(command["srcLayerId"].toInt(-1)) ||
+                skippedLayerIds.contains(command["cutLayerId"].toInt(-1)))
+                continue;
+            if (skippedLayerIds.contains(command["childLayerId"].toInt(-1)))
+                command["childLayerId"] = -1;
+            validHistory.append(command);
+        }
+        undoArray = validHistory;
+    }
+
     // --- Write JSON to file with controlled key order (saveHistory first) ---
-    QFile f(filePath);
+    QSaveFile f(filePath);
     if (!f.open(QIODevice::WriteOnly)) return false;
     // Indent all lines after the first by 2 extra spaces so the value aligns inside the outer {}
     auto reindent = [](const QByteArray& src) -> QByteArray {
@@ -1547,19 +1596,23 @@ bool MainWindow::saveProject( const QString& filePath, const QString& name, cons
     };
     QByteArray json;
     json += "{\n";
-    json += "  \"saveHistory\": " + reindent(QJsonDocument(m_saveHistory).toJson(QJsonDocument::Indented)) + ",\n";
+    json += "  \"saveHistory\": " + reindent(QJsonDocument(saveHistory).toJson(QJsonDocument::Indented)) + ",\n";
     json += "  \"layers\": "      + reindent(QJsonDocument(layerArray).toJson(QJsonDocument::Indented))    + ",\n";
     json += "  \"undoStack\": "   + reindent(QJsonDocument(undoArray).toJson(QJsonDocument::Indented))     + "\n";
     json += "}\n";
-    f.write(json);
-    f.close();
+    if (f.write(json) != json.size() || !f.commit())
+        return false;
+    m_saveHistory = saveHistory;
     
     // --- Set clean flag in undo stack ---
     m_imageView->undoStack()->setClean();
     
     // --- Misc ---
     m_projectFileName = filePath;
-    showMessage(QString("Saved project history file '%1'").arg(filePath));
+    if (skippedLayerIds.isEmpty())
+        showMessage(tr("Saved project history file '%1'").arg(filePath));
+    else
+        showMessage(tr("Project saved with warnings. See Messages for details."));
     
     return true;
 }
@@ -1667,11 +1720,15 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
 
     QHash<int, PolygonLayerData::Cut> polygonCuts;
     int invalidPolygonLayer = -1;
-    if (!PolygonLayerData::rebuild(root, m_layerItem ? m_layerItem->originalImage() : QImage(),
-                                   polygonCuts, invalidPolygonLayer)) {
-        showMessage(tr("Could not rebuild polygon layer %1 from the project history.").arg(invalidPolygonLayer), 1);
-        return false;
-    }
+    PolygonLayerData::rebuild(root, m_layerItem ? m_layerItem->originalImage() : QImage(),
+                              polygonCuts, invalidPolygonLayer, /*bestEffort=*/true);
+    bool hasLayerWarnings = false;
+    const auto warnSkippedLayer = [&](const QJsonObject& layer, const QString& reason) {
+        const QString message = tr("Skipped layer \"%1\" (ID %2) because %3.")
+            .arg(layer["name"].toString(), QString::number(layer["id"].toInt(-1)), reason);
+        qWarning().noquote() << message;
+        hasLayerWarnings = true;
+    };
 
     // --- Parsing layers (does not contain layer positions) ---
     // Pass 1: load embedded or reconstructed layer images.
@@ -1693,8 +1750,16 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
            mask = polygonCut->image;
            newLayer = new LayerItem(name, mask);
          } else {
-           const QByteArray ba = QByteArray::fromBase64(layerObj["data"].toString().toUtf8());
-           mask.loadFromData(ba,"PNG");
+           const QString encodedImage = layerObj["data"].toString();
+           if (encodedImage.isEmpty()) {
+             warnSkippedLayer(layerObj, tr("its embedded image data is empty"));
+             continue;
+           }
+           const QByteArray ba = QByteArray::fromBase64(encodedImage.toUtf8());
+           if (!mask.loadFromData(ba, "PNG")) {
+             warnSkippedLayer(layerObj, tr("its embedded image could not be decoded as PNG"));
+             continue;
+           }
            isBinaryMask = layerObj.value("binaryMask").toBool(false);
            int x = layerObj.value("x").toInt(-1);
            int y = layerObj.value("y").toInt(-1);
@@ -1722,6 +1787,13 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
               newLayer = new LayerItem(name, mask);
               isBinaryMask = false;
            } else if ( isBinaryMask && m_layerItem ) {
+             if (mask.depth() != 8) {
+               mask.convertTo(QImage::Format_Grayscale8);
+               if (mask.isNull()) {
+                 warnSkippedLayer(layerObj, tr("its binary mask could not be converted"));
+                 continue;
+               }
+             }
              QImage mainImage = m_layerItem->image();
              QImage subImage = mainImage.copy(x, y, mask.width(), mask.height());
              subImage = subImage.convertToFormat(QImage::Format_ARGB32);
@@ -1778,6 +1850,10 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
          m_imageView->layers().push_back(layer);
          m_imageView->getScene()->addItem(newLayer);
          nCreatedLayers += 1;
+        } else if (PolygonLayerData::isCompact(layerObj)) {
+          warnSkippedLayer(layerObj, tr("it could not be rebuilt from the polygon history"));
+        } else if (!layerObj.contains("srcLayerId")) {
+          warnSkippedLayer(layerObj, tr("it has no image data or source layer reference"));
         }
       }
     }
@@ -1808,7 +1884,7 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
           m_imageView->getScene()->addItem(newLayer);
           nCreatedLayers += 1;
         } else {
-          qWarning() << "loadProject(): srcLayer" << srcId << "not found for duplicate layer" << id;
+          warnSkippedLayer(layerObj, tr("its source layer (ID %1) could not be loaded").arg(srcId));
         }
       }
     }
@@ -1836,6 +1912,7 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
     QHash<int, QRectF> boundingBoxLayerMap;
     QList<EditablePolygonCommand*> editablePolygonCommands;
     EditablePolygonCommand* editablePolyCommand = nullptr;
+    bool legacyPolygonWithoutLayerId = false;
     QHash<int, EditablePolygonCommand*> polygonControllers;
     QJsonArray undoArray = root["undoStack"].toArray();
     for ( const QJsonValue& v : undoArray ) {
@@ -1853,7 +1930,7 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
            auto* cutCommand = LassoCutCommand::fromJson(cmdObj, layers, nullptr, cutImage);
            cmd = cutCommand;
            if ( cutCommand != nullptr ) {
-             cutCommand->setController(polygonControllers.value(id, editablePolyCommand));
+             cutCommand->setController(polygonControllers.value(id, legacyPolygonWithoutLayerId ? editablePolyCommand : nullptr));
              boundingBoxLayerMap.insert(cutCommand->layerId(),cutCommand->rect());
            }
         } else if ( type == "MoveLayer" || type == "MoveLayerCommand" ) {
@@ -1871,11 +1948,12 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
         } else if ( type == "EditablePolygon" || type == "EditablePolygonCommand" ) {
            cmd = EditablePolygonCommand::fromJson(cmdObj, layers);
            editablePolyCommand = dynamic_cast<EditablePolygonCommand*>(cmd);
+           legacyPolygonWithoutLayerId = !cmdObj.contains("childLayerId");
            if ( editablePolyCommand != nullptr ) {
              if (editablePolyCommand->childLayerId() > 0)
                  polygonControllers.insert(editablePolyCommand->childLayerId(), editablePolyCommand);
              int npolygons = m_imageView->pushEditablePolygon(editablePolyCommand->model());
-             if ( editablePolyCommand->childLayerId() == -1 || npolygons < 0 ) {
+             if (legacyPolygonWithoutLayerId || (npolygons < 0 && editablePolyCommand->childLayerId() > 0)) {
                editablePolygonCommands.push_back(editablePolyCommand);
              }
            }
@@ -1975,6 +2053,9 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
         if (m_imageView && m_imageView->undoStack())
             m_imageView->undoStack()->setClean();
     });
+
+    if (hasLayerWarnings)
+        showMessage(tr("Project loaded with warnings. See Messages for details."));
 
     return true;
   }
@@ -2577,6 +2658,9 @@ void MainWindow::createDockWidgets()
        winMenu->addAction(m_overviewDock->toggleViewAction());
        if ( m_histogramDock )
            winMenu->addAction(m_histogramDock->toggleViewAction());
+       auto* messagesAction = m_messageConsoleDock->toggleViewAction();
+       messagesAction->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_M));
+       winMenu->addAction(messagesAction);
    }
 
    connect(m_undoView, &QUndoView::customContextMenuRequested, this, [this](const QPoint &pos) {
@@ -2603,9 +2687,8 @@ void MainWindow::createDockWidgets()
         QUndoCommand *cmd = const_cast<QUndoCommand*>(m_imageView->undoStack()->command(index.row() - 1));
         QString labelText = QString(
             "Do you really want to delete this history command?<br><br>"
-            "Press <b>Revert</b> to undo this command and all follow-up operations, restoring "
-            "the image to its state before this command. All related history entries will be "
-            "permanently removed.<br><br>"
+            "Press <b>Revert</b> to remove this layer and its history entries. "
+            "The polygon outline and operations on other layers will be kept.<br><br>"
             "Press <b>Delete</b> to remove the command but keep a history entry, so it can be "
             "restored later via undo."
         );
@@ -3143,6 +3226,10 @@ void MainWindow::duplicateLayer()
 
     LayerItem* srcItem = dynamic_cast<LayerItem*>(srcLayer->m_item);
     if ( !srcItem ) return;
+    if (srcItem->image().isNull() || srcItem->pixmap().isNull()) {
+      showMessage(tr("Cannot duplicate layer \"%1\" because it has no image data.").arg(srcLayer->name()), 1);
+      return;
+    }
 
     int nidx = 0;
     for ( const Layer* l : m_imageView->layers() )
@@ -3323,7 +3410,7 @@ void MainWindow::createActions()
     connect(m_lassoAction, &QAction::toggled, m_imageView, &ImageView::setLassoEnabled);
     connect(m_lassoAction, &QAction::toggled, this, &MainWindow::updateButtonState);
 
-    m_polygonAction = new QAction("Create new polygon", this);
+    m_polygonAction = new QAction(tr("Create new polygon"), this);
     m_polygonAction->setToolTip(
         "<b>Create new polygon / Create new polygon layer</b><br>"
         "When idle: start placing vertices to build a new polygon. Click to add each point; "
@@ -4507,27 +4594,23 @@ void MainWindow::createToolbars()
     connect(polygonRedoAction, &QAction::triggered, m_imageView, &ImageView::redoPolygonOperation);
     m_polygonToolbar->addAction(polygonRedoAction);
 
-    connect(m_imageView, &ImageView::polygonHasLayer, this, [this](bool hasLayer){
+    connect(m_imageView, &ImageView::polygonLayerStateChanged, this, [this](bool hasPolygon, bool hasLayer){
         if ( m_polygonAction ) {
-            if ( hasLayer ) {
+            if (hasLayer) {
                 m_polygonAction->setText(tr("Update polygon layer"));
-                m_polygonAction->setEnabled(false); // enabled only when changes exist (polygonNeedsUpdate)
+            } else if (hasPolygon) {
+                m_polygonAction->setText(tr("Create new polygon layer"));
             } else {
-                // Only update text when already in layer mode — not during initial reset
-                const QString cur = m_polygonAction->text();
-                if ( cur == tr("Update polygon layer") || cur == tr("Create new polygon layer") )
-                    m_polygonAction->setText(tr("Create new polygon layer"));
-                m_polygonAction->setEnabled(true);
+                m_polygonAction->setText(tr("Create new polygon"));
             }
+            m_polygonAction->setEnabled(!hasLayer);
         }
         if ( hasLayer )
             extendPolygonComboBox();
     });
     connect(m_imageView, &ImageView::polygonNeedsUpdate, this, [this](bool needsUpdate){
         if ( m_polygonAction ) {
-            const QString text = m_polygonAction->text();
-            const bool isLayerMode = (text == tr("Create new polygon layer") || text == tr("Update polygon layer"));
-            if ( isLayerMode )
+            if (m_polygonAction->text() == tr("Update polygon layer"))
                 m_polygonAction->setEnabled(needsUpdate);
         }
         if ( needsUpdate ) {
@@ -4564,6 +4647,7 @@ void MainWindow::showMessage( const QString& message, int msgType )
 {
   qCDebug(logEditor) << "MainWindow::showMessage(): message =" << message;
   {
+    MessageConsole::recordStatus(message, msgType == 1);
     if ( m_messageLabel != nullptr ) {
       if ( msgType == 1 ) {
         m_messageLabel->setStyleSheet("QLabel { color : red; font-weight: bold; }");
@@ -4578,15 +4662,43 @@ void MainWindow::showMessage( const QString& message, int msgType )
   }
 }
 
-void MainWindow::createStatusbar()
+void MainWindow::createStatusbar(bool debugMessages, bool verboseMessages)
 {
   qCDebug(logEditor) << "MainWindow::createStatusbar(): Processing...";
   {
     m_messageLabel = new QLabel("Ready", this);
     m_messageLabel->setFrameStyle(QFrame::NoFrame);
     m_messageLabel->setMinimumWidth(200);
+    m_messageLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     statusBar()->insertWidget(0, m_messageLabel, 1);
-    
+
+    auto* console = new MessageConsole(debugMessages, verboseMessages, this);
+    m_messageConsoleDock = console;
+    setCorner(Qt::BottomLeftCorner, Qt::BottomDockWidgetArea);
+    setCorner(Qt::BottomRightCorner, Qt::BottomDockWidgetArea);
+    addDockWidget(Qt::BottomDockWidgetArea, console);
+    console->hide();
+
+    auto* warnings = new QToolButton(statusBar());
+    warnings->setObjectName("MessageConsoleButton");
+    warnings->setIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning));
+    warnings->setText(QStringLiteral("0"));
+    warnings->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    warnings->setAccessibleName(tr("Warnings and diagnostics"));
+    warnings->setToolTip(tr("Show or hide warnings and diagnostics"));
+    warnings->setCheckable(true);
+    statusBar()->insertWidget(0, warnings);
+    warnings->hide();
+    connect(warnings, &QToolButton::clicked, console, [console, warnings] {
+        console->toggleFromStatusBar();
+        warnings->setChecked(console->isVisible());
+    });
+    connect(console, &QDockWidget::visibilityChanged, warnings, &QToolButton::setChecked);
+    connect(console, &MessageConsole::warningCountChanged, warnings, [warnings](int count) {
+        warnings->setText(QString::number(count));
+        warnings->setVisible(count > 0);
+    });
+
     m_statusScaleLabel  = new QLabel(this);
     m_statusPosLabel    = new QLabel(this);
     m_statusColorSwatch = new QLabel(this);
