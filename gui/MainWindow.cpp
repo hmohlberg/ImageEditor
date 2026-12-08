@@ -44,6 +44,7 @@
 #include "../layer/EditablePolygonItem.h"
 #include "../undo/AbstractCommand.h"
 #include "../undo/PaintStrokeCommand.h"
+#include "../undo/LayerMaskEditCommand.h"
 #include "../undo/TransformLayerCommand.h"
 #include "../undo/PerspectiveWarpCommand.h"
 #include "../undo/DeleteUndoEntryCommand.h"
@@ -165,6 +166,7 @@ MainWindow::MainWindow( const QJsonObject& options, QWidget* parent ) : QMainWin
     IMainSystem::setInstance(this);
     
     // setup paths
+    m_saveJsonPath = options.value("saveJSONPath").toString("");
     QString imagePath = options.value("imagePath").toString("");
     QString historyPath = options.value("historyPath").toString("");
     QString outputPath = options.value("outputPath").toString("");
@@ -225,7 +227,11 @@ MainWindow::MainWindow( const QJsonObject& options, QWidget* parent ) : QMainWin
 
     m_layerEditorView = new LayerEditorView(this);
     connect(m_layerEditorView, &LayerEditorView::quitRequested,
-            this, [this]{ m_centralStack->setCurrentIndex(0); });
+            this, [this]{
+                m_centralStack->setCurrentIndex(0);
+                m_layerEditorBaseline = QImage();
+                m_editingLayer = nullptr;
+            });
     connect(m_layerEditorView, &LayerEditorView::updateRequested,
             this, &MainWindow::onLayerUpdateRequested);
     connect(m_layerEditorView, &LayerEditorView::scaleChanged, this, [this](double scale) {
@@ -284,8 +290,9 @@ MainWindow::MainWindow( const QJsonObject& options, QWidget* parent ) : QMainWin
                     options.value("verbose").toBool());
     createToolbars();
     createDockWidgets();
-    if ( options.value("showDocks").toBool() || EditorStyle::instance().showDocksAtStartup() ) {
-        if ( EditorStyle::instance().showOverviewMap() ) m_overviewDock->show();
+    const bool showDocksRequested = options.value("showDocks").toBool();
+    if ( showDocksRequested || EditorStyle::instance().showDocksAtStartup() ) {
+        if ( showDocksRequested || EditorStyle::instance().showOverviewMap() ) m_overviewDock->show();
         if ( EditorStyle::instance().showHistogram() && m_histogramDock ) m_histogramDock->show();
         m_layerDock->show();
         m_historyDock->show();
@@ -1285,9 +1292,44 @@ bool MainWindow::saveHistory()
     dlg.setOption(QFileDialog::DontConfirmOverwrite, true);
     // Make window title and accept button say the same thing
     dlg.setLabelText(QFileDialog::Accept, tr("Save history as…"));
-
-    if ( !m_projectFileName.isEmpty() )
-        dlg.setDirectory(QFileInfo(m_projectFileName).absoluteDir());
+    
+    // Default directory and file name:
+    //  1. a file name given via --save-json
+    //  2. an existing project file is reused as is
+    //  3. otherwise the name of the loaded image is taken, with its suffix
+    //     replaced by ".json" (e.g. "section_042.png" -> "section_042.json")
+    QString defaultDir;
+    QString defaultName;
+    if ( !m_saveJsonPath.isEmpty() ) {
+        const QFileInfo sfi(m_saveJsonPath);
+        defaultName = sfi.fileName();
+        if ( sfi.suffix().isEmpty() ) defaultName += ".json";
+        if ( sfi.absoluteDir().exists() )
+            defaultDir = sfi.absolutePath();
+    } else if ( !m_projectFileName.isEmpty() ) {
+        const QFileInfo pfi(m_projectFileName);
+        defaultDir  = pfi.absolutePath();
+        defaultName = pfi.fileName();
+    } else {
+        // m_currentDisplayName holds the original path/URL (not the temp download)
+        QString imgPath = m_currentDisplayName;
+        if ( imgPath.isEmpty() && m_layerItem )
+            imgPath = m_layerItem->filename();
+        if ( !imgPath.isEmpty() ) {
+            const bool isUrl = imgPath.contains("://");
+            const QFileInfo ifi(isUrl ? QUrl(imgPath).path() : imgPath);
+            if ( !ifi.completeBaseName().isEmpty() )
+                defaultName = ifi.completeBaseName() + ".json";
+            if ( !isUrl && ifi.absoluteDir().exists() )
+                defaultDir = ifi.absolutePath();
+        }
+    }
+    if ( !defaultDir.isEmpty() )
+        dlg.setDirectory(defaultDir);
+    if ( !defaultName.isEmpty() )
+        dlg.selectFile(defaultName);
+    // if ( !m_projectFileName.isEmpty() )
+    //    dlg.setDirectory(QFileInfo(m_projectFileName).absoluteDir());
 
     auto* fnEdit = dlg.findChild<QLineEdit*>("fileNameEdit");
     if ( fnEdit && !m_projectFileName.isEmpty() )
@@ -1921,7 +1963,9 @@ bool MainWindow::loadProject( const QString& filePath, bool skipMainImage )
         QString text = cmdObj["text"].toString();
         qCDebug(logEditor) << "MainWindow::loadProject(): Found undo call: type=" << type << ", text=" << text;
         AbstractCommand* cmd = nullptr;
-        if ( type == "PaintStroke" || type == "PaintStrokeCommand" ) {
+        if (type == "LayerMaskEdit") {
+           cmd = LayerMaskEditCommand::fromJson(cmdObj, layers);
+        } else if ( type == "PaintStroke" || type == "PaintStrokeCommand" ) {
            cmd = PaintStrokeCommand::fromJson(cmdObj, layers);
         } else if ( type == "LassoCut" || type == "LassoCutCommand" ) {
            const int id = cmdObj["newLayerId"].toInt(-1);
@@ -2637,6 +2681,16 @@ void MainWindow::createDockWidgets()
    m_layerDock->hide();
    if (m_histogramDock) m_histogramDock->hide();
    m_historyDock->hide();
+   const auto syncDocksButton = [this] {
+       m_showDockWidgets->setChecked(m_overviewDock->isVisible()
+                                    || m_layerDock->isVisible()
+                                    || m_historyDock->isVisible()
+                                    || (m_histogramDock && m_histogramDock->isVisible()));
+   };
+   for (auto* dock : {m_overviewDock, m_layerDock, m_historyDock, m_histogramDock}) {
+       if (dock)
+           connect(dock, &QDockWidget::visibilityChanged, m_showDockWidgets, syncDocksButton);
+   }
    connect(m_undoView, &QUndoView::activated, this, [this](const QModelIndex &index){
      int i = index.row();
      m_imageView->undoStack()->setIndex(i);
@@ -2715,15 +2769,22 @@ void MainWindow::createDockWidgets()
  }  
 }
 
-void MainWindow::toggleDocks()
+void MainWindow::toggleDocks(bool show)
 {
-  if ( m_layerDock->isVisible() ) {
-      m_overviewDock->hide();
-      m_historyDock->hide();
-      m_layerDock->hide();
-      if (m_histogramDock) m_histogramDock->hide();
+  if (!show) {
+      m_docksToRestore.clear();
+      for (auto* dock : {m_overviewDock, m_layerDock, m_historyDock, m_histogramDock}) {
+          if (dock && dock->isVisible())
+              m_docksToRestore.append(dock);
+      }
+      for (auto* dock : std::as_const(m_docksToRestore))
+          dock->hide();
+  } else if (!m_docksToRestore.isEmpty()) {
+      for (auto* dock : std::as_const(m_docksToRestore))
+          dock->show();
+      m_docksToRestore.clear();
   } else {
-      m_overviewDock->setVisible(EditorStyle::instance().showOverviewMap());
+      m_overviewDock->show();
       m_historyDock->show();
       m_layerDock->show();
       if (m_histogramDock && EditorStyle::instance().showHistogram()) m_histogramDock->show();
@@ -3399,7 +3460,7 @@ void MainWindow::createActions()
         "<b>Docks</b><br>"
         "Show or hide all floating dock panels (history, layer list, colour picker, etc.). "
         "Toggle this to quickly unclutter the workspace without closing individual panels.");
-    connect(m_showDockWidgets, &QAction::toggled, this, &MainWindow::toggleDocks);
+    connect(m_showDockWidgets, &QAction::triggered, this, &MainWindow::toggleDocks);
     
     m_lassoAction = new QAction("Create new lasso", this);
     m_lassoAction->setCheckable(true);
@@ -4798,6 +4859,9 @@ double MainWindow::getLayerOperationParameter( int mode )
 void MainWindow::showConfig()
 {
   qCDebug(logEditor) << "MainWindow::showConfig(): Processing...";
+  const EditorStyle& style = EditorStyle::instance();
+  const bool overviewWasEnabled = style.showOverviewMap();
+  const bool histogramWasEnabled = style.showHistogram();
   ConfigDialog dlg(this);
   // Live preview of brightness/contrast changes while the dialog is open.
   connect(&dlg, &ConfigDialog::cursorChanged, this, [](int size, const QColor& fill, const QColor& border) {
@@ -4836,11 +4900,13 @@ void MainWindow::showConfig()
               m_inpaintModelCombo->setCurrentIndex(0);
       }
   }
-  // Apply showOverviewMap / showHistogram toggles immediately (only when dock panel is open).
-  if ( m_overviewDock && m_layerDock->isVisible() )
-      m_overviewDock->setVisible(EditorStyle::instance().showOverviewMap());
-  if ( m_histogramDock && m_layerDock->isVisible() )
-      m_histogramDock->setVisible(EditorStyle::instance().showHistogram());
+  // Apply changed dock preferences without overwriting manual visibility choices.
+  if (m_layerDock->isVisible()) {
+      if (m_overviewDock && style.showOverviewMap() != overviewWasEnabled)
+          m_overviewDock->setVisible(style.showOverviewMap());
+      if (m_histogramDock && style.showHistogram() != histogramWasEnabled)
+          m_histogramDock->setVisible(style.showHistogram());
+  }
   // Apply final brightness/contrast to all viewers in case live preview was not in sync.
   {
       const int b = EditorStyle::instance().brightness();
@@ -4907,6 +4973,7 @@ void MainWindow::editLayer(Layer* layer)
   const QImage mainImg = m_layerItem ? m_layerItem->image() : QImage();
   const QPoint origin  = layer->m_item ? layer->m_item->pos().toPoint() : QPoint();
   const bool preserveMode = (m_centralStack->currentIndex() == 1);
+  m_layerEditorBaseline = layerImg;
   m_layerEditorView->setImages(layerImg, mainImg, origin, preserveMode, layer->m_name);
   m_centralStack->setCurrentIndex(1);
 }
@@ -4917,9 +4984,11 @@ void MainWindow::onLayerUpdateRequested(const QImage& modifiedImage)
   auto* li = dynamic_cast<LayerItem*>(m_editingLayer->m_item);
   if (!li) return;
 
-  li->setImage(modifiedImage);
-  li->updatePixmap();
-  m_imageView->update();
+  if (auto* command = LayerMaskEditCommand::create(li, m_layerEditorBaseline, modifiedImage)) {
+      m_imageView->undoStack()->push(command);
+      scheduleOverviewRefresh();
+  }
+  m_layerEditorBaseline = modifiedImage;
 }
 
 void MainWindow::setLayerOperationMode( int mode, bool updateMode ) 

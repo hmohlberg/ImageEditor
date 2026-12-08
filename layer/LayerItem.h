@@ -122,6 +122,7 @@ class LayerItem : public QGraphicsPixmapItem
     QString getAlphaMaskData( bool base64Encoding = true );
     /// @brief Returns the current alpha mask (Format_Alpha8; null = fully opaque).
     const QImage& alphaMask() const { return m_alphaMask; }
+    QImage& ensureAlphaMask();
     /// @brief Replaces the alpha mask directly (used by undo commands to restore saved state).
     void setAlphaMask( const QImage& mask ) { m_alphaMask = mask; }
     /// @brief Stores @p originalImage as the layer's source image for reset/revert.

@@ -31,6 +31,7 @@
 #include "../layer/EditablePolygon.h"
 #include "../undo/AbstractCommand.h"
 #include "../undo/PaintStrokeCommand.h"
+#include "../undo/LayerMaskEditCommand.h"
 #include "../undo/PerspectiveWarpCommand.h"
 #include "../undo/TransformLayerCommand.h"
 #include "../undo/DeleteUndoEntryCommand.h"
@@ -86,7 +87,7 @@ static int cmdLayerId(const QJsonObject& cmd)
 {
     const QString t = cmd["type"].toString();
     if (t == "TransformLayer" || t == "MoveLayer" || t == "MirrorLayer" ||
-        t == "PerspectiveWarp" || t == "CageWarp")
+        t == "PerspectiveWarp" || t == "CageWarp" || t == "LayerMaskEdit")
         return cmd["layerId"].toInt(-1);
     return -1;
 }
@@ -126,6 +127,13 @@ QJsonArray ImageProcessor::concatenateTransforms(const QJsonArray& undoStack) co
     for (auto it = chains.cbegin(); it != chains.cend(); ++it) {
         const int          layerId = it.key();
         const auto&        ops     = it.value();
+        // Mask edits are recorded in the source raster at this history step.
+        // Keep transforms and cage warps in order on layers with mask edits.
+        const bool hasMaskEdit = std::any_of(ops.cbegin(), ops.cend(), [](const auto& operation) {
+            return operation.second["type"].toString() == "LayerMaskEdit";
+        });
+        if (hasMaskEdit)
+            continue;
 
         // Log the chain
         qInfo() << "[concatenate] Layer" << layerId << "— chain:";
@@ -693,7 +701,9 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
       qDebug() << "ImageProcessor::process(): Processing undo call: type=" << type << ", text=" << text;
       if ( processHistory ) { 
         AbstractCommand* cmd = nullptr;
-        if ( type == "PaintStroke" || type == "PaintStrokeCommand" ) {
+        if (type == "LayerMaskEdit") {
+           cmd = LayerMaskEditCommand::fromJson(cmdObj, m_layers);
+        } else if ( type == "PaintStroke" || type == "PaintStrokeCommand" ) {
            cmd = PaintStrokeCommand::fromJson(cmdObj, m_layers);
         } else if ( type == "LassoCut" || type == "LassoCutCommand" ) {
            const QImage cutImage = polygonCutImages.value(cmdObj["newLayerId"].toInt(-1));

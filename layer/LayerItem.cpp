@@ -472,6 +472,15 @@ void LayerItem::setImageRect( const QRectF& rect ) {
   prepareGeometryChange();
 }
 
+QImage& LayerItem::ensureAlphaMask()
+{
+    if (m_alphaMask.isNull()) {
+        m_alphaMask = QImage(m_originalImage.size(), QImage::Format_Alpha8);
+        m_alphaMask.fill(255);
+    }
+    return m_alphaMask;
+}
+
 void LayerItem::setOriginalImage( const QImage& aImage, ImageType imageType) {
   qCDebug(logEditor) << "LayerItem::setOriginalImage(): Processing...";
   {
@@ -1711,6 +1720,9 @@ void LayerItem::setCagePoint( int idx, const QPointF& pos )
             return;  // no valid partial move either
         }
     }
+
+    if (localPos == m_cageMesh.point(idx))
+        return;
 
     prepareGeometryChange();
     m_cageMesh.setPoint(idx,localPos);

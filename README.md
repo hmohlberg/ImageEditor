@@ -380,7 +380,7 @@ To run the editor without a GUI (e.g., via SSH on a server), use the `--batch` f
 | `--config <file>` | Path to a config file. |
 | `--batch` | Run in batch mode (no GUI). |
 | `--gui` | Force GUI mode even when no input is provided. |
-| `--docks` | Show layer and undo-history docks at startup. |
+| `--docks` | Show the Overview, Layers, and Undo History docks at startup. |
 | `--scale <factor>` | Coordinate scale factor between the project file resolution and the BigTIFF resolution (default: `20`, i.e. project at 20 µm, BigTIFF at 1 µm). Also selects the pyramid level for raster export from a BigTIFF. |
 | `--force` | Overwrite an existing output file. |
 | `--save-json <file>` | In batch mode, save a loaded project file in the latest format version. |

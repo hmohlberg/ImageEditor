@@ -84,6 +84,8 @@ void HistogramWidget::Canvas::paintEvent(QPaintEvent*)
 
 HistogramWidget::HistogramWidget(QWidget* parent) : QWidget(parent)
 {
+    setSizePolicy(sizePolicy().horizontalPolicy(), QSizePolicy::Fixed);
+
     auto* vl = new QVBoxLayout(this);
     vl->setContentsMargins(4, 4, 4, 4);
     vl->setSpacing(4);

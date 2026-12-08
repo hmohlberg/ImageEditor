@@ -34,6 +34,7 @@
 #include "../undo/CageEditCommand.h"
 #include "../undo/MaskStrokeCommand.h"
 #include "../undo/PaintStrokeCommand.h"
+#include "../undo/LayerMaskEditCommand.h"
 #include "../undo/InvertLayerCommand.h"
 #include "../undo/DeleteLayerCommand.h"
 #include "../undo/LassoCutCommand.h"
@@ -354,8 +355,9 @@ ImageView::ImageView( QWidget* parent ) : QGraphicsView(parent),
             actionCmd->text().startsWith("Set Rotation Pivot"));
         // Coalesce history changes before repainting. A jump across multiple
         // commands can also affect layers other than the one at the stack index.
+        const bool maskEditAlreadyRefreshed = singleStep && dynamic_cast<const LayerMaskEditCommand*>(actionCmd);
         if (m_scene && !m_scene->items().isEmpty() && updatesEnabled()
-            && !m_suppressIndexChangedAdjustments && !pixelContentUnchanged) {
+            && !m_suppressIndexChangedAdjustments && !pixelContentUnchanged && !maskEditAlreadyRefreshed) {
             const auto* transform = singleStep ? dynamic_cast<const TransformLayerCommand*>(actionCmd) : nullptr;
             if (transform && transform->trafoType() == TransformLayerCommand::Rotate && transform->layer()) {
                 if (!m_pendingFullDisplayUpdate)

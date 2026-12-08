@@ -208,6 +208,7 @@ set(SOURCES
     undo/LassoCutCommand.cpp
     undo/PaintCommand.cpp
     undo/PaintStrokeCommand.cpp
+    undo/LayerMaskEditCommand.cpp
     undo/InvertLayerCommand.cpp
     undo/MirrorLayerCommand.cpp
     undo/EditablePolygonCommand.cpp
@@ -269,6 +270,7 @@ set(HEADERS
     undo/DeleteUndoEntryCommand.h
     undo/PaintCommand.h
     undo/PaintStrokeCommand.h
+    undo/LayerMaskEditCommand.h
     undo/InvertLayerCommand.h
     undo/MaskStrokeCommand.h
     undo/MaskPaintCommand.h

@@ -110,7 +110,7 @@ class MainWindow : public QMainWindow, public IMainSystem
     void saveAsImage();
     void openHistory();
     bool saveHistory();
-    void toggleDocks();
+    void toggleDocks(bool show);
     void createMaskImage();
     void forcedUpdate();
     void showConfig();
@@ -165,6 +165,7 @@ class MainWindow : public QMainWindow, public IMainSystem
     QStackedWidget*  m_centralStack    = nullptr;
     LayerItem*       m_layerItem       = nullptr;
     Layer*           m_editingLayer    = nullptr;
+    QImage           m_layerEditorBaseline;
     
     QUndoView* m_undoView;
     DarkHistoryDelegate* m_undoViewDelegate;
@@ -173,6 +174,7 @@ class MainWindow : public QMainWindow, public IMainSystem
     QDockWidget*    m_layerDock      = nullptr;
     QDockWidget*    m_historyDock    = nullptr;
     QDockWidget*    m_histogramDock  = nullptr;
+    QList<QDockWidget*> m_docksToRestore;
     QDockWidget*    m_messageConsoleDock = nullptr;
     QListWidget*    m_layerList      = nullptr;
     OverviewWidget* m_overviewWidget = nullptr;
@@ -257,7 +259,8 @@ class MainWindow : public QMainWindow, public IMainSystem
 
     QString m_selectedLayerItemName;
     QString m_mainImageName;
-    QString    m_projectFileName;
+    QString m_projectFileName;
+    QString m_saveJsonPath;
     QJsonArray m_saveHistory;
     QList<FileListEntry> m_fileList;
     QString m_currentDisplayName;

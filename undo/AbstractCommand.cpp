@@ -25,6 +25,7 @@
 #include "CageWarpCommand.h"
 #include "MoveLayerCommand.h"
 #include "PaintStrokeCommand.h"
+#include "LayerMaskEditCommand.h"
 #include "InvertLayerCommand.h"
 #include "LassoCutCommand.h"
 #include "TransformLayerCommand.h"
@@ -82,6 +83,8 @@ AbstractCommand* AbstractCommand::fromJson( const QJsonObject& obj, const QList<
         return nullptr;
     if ( type == "LassoCut" || type == "LassoCutCommand" )
         return nullptr;
+    if (type == "LayerMaskEdit")
+        return LayerMaskEditCommand::fromJson(obj, layers);
     if ( type == "PaintStroke" || type == "PaintStrokeCommand" )
         return PaintStrokeCommand::fromJson(obj,layers);
     if ( type == "InvertLayer" || type == "InvertLayerCommand" )

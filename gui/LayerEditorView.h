@@ -29,6 +29,7 @@ class QPushButton;
 class QCheckBox;
 class QSpinBox;
 class QLabel;
+class EraseCommand;
 
 class LayerEditorView : public QWidget
 {
@@ -42,9 +43,6 @@ public:
 
     bool isModified() const { return m_modified; }
     QImage layerImage() const { return m_layerImage; }
-
-    // Called by internal undo commands to restore a previous image state
-    void restoreImage(const QImage& img);
 
 signals:
     void quitRequested();
@@ -62,6 +60,15 @@ private slots:
     void onUpdateClicked();
 
 private:
+    friend class EraseCommand;
+    struct AlphaRun {
+        int x;
+        int y;
+        int length;
+        quint8 before;
+    };
+    void applyEraseStroke(const QList<AlphaRun>& runs, bool erase);
+
     static QImage toMaskGray(const QImage& src);
     QImage buildComposite() const;
     void   showCurrentMode();
@@ -87,7 +94,7 @@ private:
 
     QImage m_layerImage;
     QImage m_mainImage;
-    QImage m_strokeSnapshot;   // image state at the start of an erase stroke
+    QList<AlphaRun> m_strokeRuns;
 
     bool   m_showComposite    = false;
     bool   m_modified         = false;

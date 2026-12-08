@@ -48,18 +48,17 @@
 class EraseCommand : public QUndoCommand
 {
 public:
-    EraseCommand(LayerEditorView* view, QImage before, QImage after)
-        : m_view(view), m_before(std::move(before)), m_after(std::move(after))
+    EraseCommand(LayerEditorView* view, QList<LayerEditorView::AlphaRun> runs)
+        : m_view(view), m_runs(std::move(runs))
     {
         setText("Erase");
     }
-    void undo() override { m_view->restoreImage(m_before); }
-    void redo() override { m_view->restoreImage(m_after);  }
+    void undo() override { m_view->applyEraseStroke(m_runs, false); }
+    void redo() override { m_view->applyEraseStroke(m_runs, true); }
 
 private:
     LayerEditorView* m_view;
-    QImage m_before;
-    QImage m_after;
+    QList<LayerEditorView::AlphaRun> m_runs;
 };
 
 // ---------------------------------------------------------------------------
@@ -502,8 +501,7 @@ LayerEditorView::LayerEditorView(QWidget* parent)
             this, [this](QPointF pos) {
                 m_erasing         = true;
                 m_lastEraserValid = false;
-                // Snapshot the image before the stroke begins
-                m_strokeSnapshot  = m_layerImage.copy();
+                m_strokeRuns.clear();
                 applyEraser(pos);
                 m_lastEraserPos   = pos;
                 m_lastEraserValid = true;
@@ -531,8 +529,8 @@ LayerEditorView::LayerEditorView(QWidget* parent)
                 m_erasing         = false;
                 m_lastEraserValid = false;
                 // Push one undo command per stroke
-                if (m_layerImage != m_strokeSnapshot)
-                    m_undoStack->push(new EraseCommand(this, m_strokeSnapshot, m_layerImage));
+                if (!m_strokeRuns.isEmpty())
+                    m_undoStack->push(new EraseCommand(this, std::move(m_strokeRuns)));
             });
 }
 
@@ -609,17 +607,32 @@ void LayerEditorView::applyEraser(const QPointF& scenePos)
             if (px < 0 || px >= w) continue;
             const int gray = qGray(qRed(row[px]), qGreen(row[px]), qBlue(row[px]));
             const int val  = m_negate ? (255 - gray) : gray;
-            if (val <= m_threshold)
-                row[px] = row[px] & 0x00FFFFFFu;   // clear alpha → transparent
+            const quint8 alpha = quint8(qAlpha(row[px]));
+            if (val > m_threshold || alpha == 0)
+                continue;
+            if (!m_strokeRuns.isEmpty() && m_strokeRuns.last().y == py &&
+                m_strokeRuns.last().x + m_strokeRuns.last().length == px &&
+                m_strokeRuns.last().before == alpha) {
+                ++m_strokeRuns.last().length;
+            } else {
+                m_strokeRuns.append({px, py, 1, alpha});
+            }
+            row[px] &= 0x00FFFFFFu;
         }
     }
 
     showCurrentMode();
 }
 
-void LayerEditorView::restoreImage(const QImage& img)
+void LayerEditorView::applyEraseStroke(const QList<AlphaRun>& runs, bool erase)
 {
-    m_layerImage = img;
+    for (const AlphaRun& run : runs) {
+        auto* row = reinterpret_cast<QRgb*>(m_layerImage.scanLine(run.y));
+        const QRgb alpha = QRgb(erase ? 0 : run.before) << 24;
+        for (int x = run.x; x < run.x + run.length; ++x)
+            row[x] = (row[x] & 0x00FFFFFFu) | alpha;
+    }
+
     markModified();
     showCurrentMode();
 }

@@ -24,7 +24,6 @@
 #include <QGraphicsSceneMouseEvent>
 #include <QGraphicsSceneHoverEvent>
 #include <QPainter>
-#include <iostream>
 
 CageControlPointItem::CageControlPointItem( LayerItem* layer, int index )
     : QGraphicsRectItem(),
@@ -44,57 +43,44 @@ void CageControlPointItem::refreshStyle()
     update();
 }
 
-void CageControlPointItem::mousePressEvent( QGraphicsSceneMouseEvent *e )
+void CageControlPointItem::mousePressEvent( QGraphicsSceneMouseEvent* e )
 {
-  qCDebug(logEditor) << "CageControlPointItem::mousePressEvent((): index =" << m_index;
-  {
-    if ( m_layer == nullptr ) return;
-    // The purpose of this offset is to account for the small
-    // distance between the mouse click position and the center of
-    // the control point. This gives a smooth motion of the cage.
-    if( m_index >=0 && m_index < m_layer->cageMesh().points().size() ) {
-      QList<QPointF> pts = m_layer->cageMesh().points();
-      // Store scene position of cage point at drag start (used for status message delta).
-      m_clickOffset = m_layer->mapToScene(pts[m_index]);
-    } else {
-      std::cout << "CLAUDE: m_index not defined when moving cage control point." << std::endl;
+    qCDebug(logEditor) << "CageControlPointItem::mousePressEvent(): index =" << m_index;
+    if (!m_layer || m_index < 0 || m_index >= m_layer->cageMesh().pointCount()) {
+        e->ignore();
+        return;
     }
-    m_lastPos = e->scenePos();
-    if ( m_index >= 0 && m_index < m_layer->cageMesh().points().size() )
-      m_startPoint = m_layer->cageMesh().points()[m_index];
+
+    m_dragStartScene = m_layer->mapToScene(m_layer->cageMesh().point(m_index));
+    m_clickOffsetScene = e->scenePos() - m_dragStartScene;
     m_layer->snapshotCageState();
     m_layer->setCageEditing(true);
-    if ( e->modifiers() & Qt::ControlModifier ) {
-      m_layer->setOpacity(EditorStyle::instance().layerOverlayOpacity());
-      m_layer->setRedOverlay(true);
+    if (e->modifiers() & Qt::ControlModifier) {
+        m_layer->setOpacity(EditorStyle::instance().layerOverlayOpacity());
+        m_layer->setRedOverlay(true);
     }
-  }
+    e->accept();
 }
 
 void CageControlPointItem::mouseMoveEvent( QGraphicsSceneMouseEvent* e )
 {
-  qCDebug(logEditor) << "CageControlPointItem::mouseMoveEvent((): Processing...";
-  {
-    if ( m_layer == nullptr ) return;
-    const QVector<QPointF>& pts = m_layer->cageMesh().points();
-    if (m_index >= 0 && m_index < pts.size()) {
-      // Incremental delta avoids stale m_clickOffset after setCagePoint normalization
-      // shifts the item pos (happens when left/top edge points go negative).
-      QPointF delta = e->scenePos() - m_lastPos;
-      m_lastPos = e->scenePos();
-      QPointF newScenePos = m_layer->mapToScene(pts[m_index]) + delta;
-      m_layer->setCagePoint(m_index, newScenePos);
-      if ( auto* ms = IMainSystem::instance() ) {
-        QPointF disp = newScenePos - m_clickOffset;  // m_clickOffset = scene pos at drag start
-        if ( EditorStyle::instance().allowIntegerMoveOnly() )
-          disp = QPointF(qRound(disp.x()), qRound(disp.y()));
+    if (!m_layer || m_index < 0 || m_index >= m_layer->cageMesh().pointCount()) {
+        e->ignore();
+        return;
+    }
+
+    // Keep the grab offset in scene coordinates so rebasing the cage origin
+    // during the drag does not change it. Every target includes all mouse motion
+    // since the press, independent of how the previous target was snapped.
+    m_layer->setCagePoint(m_index, e->scenePos() - m_clickOffsetScene);
+    if (auto* ms = IMainSystem::instance()) {
+        const QPointF actualPosition = m_layer->mapToScene(m_layer->cageMesh().point(m_index));
+        const QPointF displacement = actualPosition - m_dragStartScene;
         ms->showMessage(QString("Layer %1: cage point %2 moved by (%3, %4) px")
             .arg(m_layer->name()).arg(m_index)
-            .arg(qRound(disp.x())).arg(qRound(disp.y())));
-      }
+            .arg(qRound(displacement.x())).arg(qRound(displacement.y())));
     }
     e->accept();
-  }
 }
 
 void CageControlPointItem::mouseReleaseEvent( QGraphicsSceneMouseEvent* e )

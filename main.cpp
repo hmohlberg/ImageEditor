@@ -310,7 +310,7 @@ static QJsonObject parser( const QCoreApplication *app, int argc ) {
   parser.addOption(alphaMaskingOption);
   QCommandLineOption skipValidationOption("skip-validation", "Skip all validation checks and force the loading of the input image.");
   parser.addOption(skipValidationOption);
-  QCommandLineOption saveJSONOption(QStringList() << "save-json", "In batch mode, save a loaded project in the latest version using the compact polygon setting.", "file");
+  QCommandLineOption saveJSONOption(QStringList() << "save-json", "In batch mode, save a loaded project in the latest version using the compact polygon setting; in GUI mode, use this setting as the default save suggestion.", "file");
   parser.addOption(saveJSONOption);
   QCommandLineOption intermediateOption(QStringList() << "save-intermediate", "In batch mode, path to output an image after each step in the history.", "file");
   parser.addOption(intermediateOption);
@@ -325,7 +325,7 @@ static QJsonObject parser( const QCoreApplication *app, int argc ) {
       "BigTIFF resolution (default: 20, i.e. project at 20 µm, BigTIFF at 1 µm).",
       "factor");
   parser.addOption(scaleOption);
-  QCommandLineOption docksOption("docks", "Show layer and history docks on startup.");
+  QCommandLineOption docksOption("docks", "Show the Overview, Layers, and Undo History docks at startup.");
   parser.addOption(docksOption);
   QCommandLineOption debugOption("debug", "Enable debug output to stdout.");
   parser.addOption(debugOption);
@@ -755,6 +755,8 @@ int main( int argc, char *argv[] )
     // --- check first for version / gui / batch options ---
     bool batchProcessing = false;
     bool guiProcessing = false;
+    bool hasProjectFile = false;
+    bool hasSaveJSONFile = false;
     for ( int i=0 ; i<argc ; ++i ) {
      if ( QString(argv[i]) == "--version" || QString(argv[i]) == "-v" ) {
        printVersionInfo(argc, argv);
@@ -779,7 +781,9 @@ int main( int argc, char *argv[] )
        Config::noOpenGL = true;
        qputenv("IMAGEEDITOR_NO_OPENGL", "1");
      }
-     if ( QString(argv[i]) == "--batch" || QString(argv[i]) == "--output" || QString(argv[i]) == "--save-json" || QString(argv[i]) == "--save-intermediate" ) batchProcessing = true;
+     if ( QString(argv[i]) == "--project" ) hasProjectFile = true;
+     if ( QString(argv[i]) == "--save-json" ) hasSaveJSONFile = true;
+     if ( QString(argv[i]) == "--batch" || QString(argv[i]) == "--output" || QString(argv[i]) == "--save-intermediate" ) batchProcessing = true;
      if ( QString(argv[i]) == "--gui" ) guiProcessing = true;
     }
     

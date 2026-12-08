@@ -41,9 +41,8 @@ class CageControlPointItem : public QGraphicsRectItem
  private:
 
     LayerItem* m_layer;
-    QPointF m_startPoint;
-    QPointF m_lastPos;
-    QPointF m_clickOffset;
+    QPointF m_dragStartScene;
+    QPointF m_clickOffsetScene;
     int m_index;
     bool m_hovered = false;
 
