@@ -28,6 +28,7 @@ class CageControlPointItem : public QGraphicsRectItem
 
     CageControlPointItem( LayerItem* layer, int index );
     void refreshStyle();
+    QRectF boundingRect() const override;
 
  protected:
  
@@ -45,5 +46,6 @@ class CageControlPointItem : public QGraphicsRectItem
     QPointF m_clickOffsetScene;
     int m_index;
     bool m_hovered = false;
+    int m_hoverCircleRadius = 0;
 
 };

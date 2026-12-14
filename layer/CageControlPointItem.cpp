@@ -38,7 +38,9 @@ void CageControlPointItem::refreshStyle()
 {
     const int r = EditorStyle::instance().controlPointRadius();
     prepareGeometryChange();
-    setRect(-r, -r, r * 2, r * 2);
+    m_hoverCircleRadius = EditorStyle::instance().cageHoverCircleRadius();
+    const int hitRadius = m_hovered ? r * 4 : r;
+    setRect(-hitRadius, -hitRadius, hitRadius * 2, hitRadius * 2);
     setBrush(EditorStyle::instance().controlPointColor());
     update();
 }
@@ -97,6 +99,16 @@ void CageControlPointItem::mouseReleaseEvent( QGraphicsSceneMouseEvent* e )
   }
 }
 
+QRectF CageControlPointItem::boundingRect() const
+{
+    const QRectF handle = QGraphicsRectItem::boundingRect();
+    if (!m_hovered || m_hoverCircleRadius == 0)
+        return handle;
+    // Include the circle and its pen without enlarging the drag hit area.
+    const qreal extent = m_hoverCircleRadius + 1.0;
+    return handle.united(QRectF(-extent, -extent, 2 * extent, 2 * extent));
+}
+
 void CageControlPointItem::paint( QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget )
 {
     if ( !m_hovered ) {
@@ -109,23 +121,25 @@ void CageControlPointItem::paint( QPainter* painter, const QStyleOptionGraphicsI
     painter->setPen(pen());
     painter->setBrush(brush());
     painter->drawRect(-r * 2, -r * 2, r * 4, r * 4);
-    painter->setPen(QPen(QColor(255, 220, 0, 200), 1.5));
-    painter->setBrush(Qt::NoBrush);
-    painter->drawEllipse(QPointF(0, 0), r * 4.0, r * 4.0);
+    if (m_hoverCircleRadius > 0) {
+        painter->setPen(QPen(QColor(255, 220, 0, 200), 1.5));
+        painter->setBrush(Qt::NoBrush);
+        painter->drawEllipse(QPointF(0, 0), m_hoverCircleRadius, m_hoverCircleRadius);
+    }
     painter->restore();
 }
 
 void CageControlPointItem::hoverEnterEvent( QGraphicsSceneHoverEvent* e )
 {
-    m_hovered = true;
-    const int r = EditorStyle::instance().controlPointRadius();
     prepareGeometryChange();
-    setRect(-r * 4, -r * 4, r * 8, r * 8);
+    m_hovered = true;
+    refreshStyle();
     e->accept();
 }
 
 void CageControlPointItem::hoverLeaveEvent( QGraphicsSceneHoverEvent* e )
 {
+    prepareGeometryChange();
     m_hovered = false;
     refreshStyle();
     e->accept();

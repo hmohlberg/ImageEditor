@@ -1080,7 +1080,7 @@ void MainWindow::updateImageDependentActions()
     // If the polygon button is in "Update" mode, keep it disabled until actual
     // changes exist — don't let the blanket setEnabled(true) above override it.
     if ( m_polygonAction
-         && m_polygonAction->text() == tr("Update polygon layer")
+         && m_polygonAction->text() == tr("Update layer from polygon")
          && hasImage )
         m_polygonAction->setEnabled(false);
     // Disable the entire paint toolbar so Color, Size and Hardness widgets
@@ -3473,7 +3473,7 @@ void MainWindow::createActions()
 
     m_polygonAction = new QAction(tr("Create new polygon"), this);
     m_polygonAction->setToolTip(
-        "<b>Create new polygon / Create new polygon layer</b><br>"
+        "<b>Create new polygon / Create new layer from polygon</b><br>"
         "When idle: start placing vertices to build a new polygon. Click to add each point; "
         "press Escape to close and finish the shape.<br>"
         "After drawing: cut the region enclosed by the polygon out of the base image and "
@@ -4658,9 +4658,9 @@ void MainWindow::createToolbars()
     connect(m_imageView, &ImageView::polygonLayerStateChanged, this, [this](bool hasPolygon, bool hasLayer){
         if ( m_polygonAction ) {
             if (hasLayer) {
-                m_polygonAction->setText(tr("Update polygon layer"));
+                m_polygonAction->setText(tr("Update layer from polygon"));
             } else if (hasPolygon) {
-                m_polygonAction->setText(tr("Create new polygon layer"));
+                m_polygonAction->setText(tr("Create new layer from polygon"));
             } else {
                 m_polygonAction->setText(tr("Create new polygon"));
             }
@@ -4671,7 +4671,7 @@ void MainWindow::createToolbars()
     });
     connect(m_imageView, &ImageView::polygonNeedsUpdate, this, [this](bool needsUpdate){
         if ( m_polygonAction ) {
-            if (m_polygonAction->text() == tr("Update polygon layer"))
+            if (m_polygonAction->text() == tr("Update layer from polygon"))
                 m_polygonAction->setEnabled(needsUpdate);
         }
         if ( needsUpdate ) {
@@ -5043,8 +5043,8 @@ void MainWindow::setPolygonOperationMode( int mode )
      m_polygonAction->setText(tr("Create new polygon"));
      m_polygonAction->setEnabled(true);
     } else if ( mode == -2 ) {
-     // In "Update polygon layer" mode, enabling is deferred to polygonNeedsUpdate(true).
-     if ( m_polygonAction->text() != tr("Update polygon layer") )
+     // In "Update layer from polygon" mode, enabling is deferred to polygonNeedsUpdate(true).
+     if ( m_polygonAction->text() != tr("Update layer from polygon") )
          m_polygonAction->setEnabled(true);
     } else if ( mode == -3 ) {
      if ( m_polygonOperationItem ) m_polygonOperationItem->setEnabled(false);

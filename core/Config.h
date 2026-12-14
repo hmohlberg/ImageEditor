@@ -112,6 +112,7 @@
       m_squareCageQuads = settings.value("Cage/squareQuads", false).toBool();
       // Cage control point radius
       m_controlPointRadius = settings.value("Cage/controlPointRadius", 4).toInt();
+      setCageHoverCircleRadius(settings.value("Cage/hoverCircleRadius", 16).toInt());
       // Cage control point color
       QString controlPointColor = settings.value("Cage/controlPointColor", "red").toString();
       if ( QColor::isValidColorName(controlPointColor) ) {
@@ -212,6 +213,7 @@
     int polygonHandleSize() const { return m_polygonHandleSize; }
     QColor polygonHandleColor() const { return m_polygonHandleColor; }
     int controlPointRadius() const { return m_controlPointRadius; }
+    int cageHoverCircleRadius() const { return m_cageHoverCircleRadius; }
     int cageGridWidth() const { return m_cageGridWidth; }
     int layerBoundingBoxWidth() const { return m_layerBoundingBoxWidth; }
     double handleRadius() const { return m_handleRadius; }
@@ -270,6 +272,7 @@
     void setCageGridCols(int v) { m_cageGridCols = v; }
     void setSquareCageQuads(bool v) { m_squareCageQuads = v; }
     void setControlPointRadius(int v) { m_controlPointRadius = v; }
+    void setCageHoverCircleRadius(int v) { m_cageHoverCircleRadius = qBound(0, v, 128); }
     void setCageGridWidth(int v) { m_cageGridWidth = v; }
     void setLayerBoundingBoxWidth(int v) { m_layerBoundingBoxWidth = v; }
     void setControlPointColor(const QColor& v) { m_controlPointColor = v; }
@@ -304,6 +307,7 @@
       m_handleRadius      = 4.0;
       m_cursorSize        = 0;
       m_controlPointRadius= 4;
+      m_cageHoverCircleRadius = 16;
       m_gridColor         = Qt::green;
       m_controlPointColor = Qt::red;
       m_cursorFillColor   = Qt::black;
@@ -428,6 +432,8 @@
           "Automatically sets the number of rows so each cage quad is approximately square.");
       val("controlPointRadius", n(m_controlPointRadius),
           "Display radius of cage control point handles in pixels.");
+      val("hoverCircleRadius",  n(m_cageHoverCircleRadius),
+          "Radius in pixels of the yellow circle on hover (0 hides it).");
       val("controlPointColor",  m_controlPointColor.name(),
           "Color used to draw cage control point handles.");
       val("gridColor",          m_gridColor.name(),
@@ -548,6 +554,7 @@
           m_handleRadius(4.0),
           m_cursorSize(0),
           m_controlPointRadius(4),
+          m_cageHoverCircleRadius(16),
           m_cageGridWidth(0),
           m_layerBoundingBoxWidth(0),
           m_gridColor(Qt::green),
@@ -625,6 +632,7 @@
     int m_polygonHandleSize;
     QColor m_polygonHandleColor;
     int m_controlPointRadius;
+    int m_cageHoverCircleRadius;
     int m_cageGridWidth;
     int m_layerBoundingBoxWidth;
     int m_handleSize;

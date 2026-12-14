@@ -327,6 +327,11 @@ QWidget* ConfigDialog::buildCageTab()
     row(tr("Control point radius"), m_cpRadius,
         tr("Display radius of cage control point handles in pixels."));
 
+    m_hoverCircleRadius = new QSpinBox;
+    m_hoverCircleRadius->setRange(0, 128);
+    row(tr("Hover circle radius"), m_hoverCircleRadius,
+        tr("Radius in pixels of the yellow circle shown when hovering over a cage control point. Set to 0 to hide it."));
+
     auto makeColorRow = [&](const QString& label, const QString& tip, QLineEdit*& edit, QPushButton*& btn) {
         edit = new QLineEdit; btn = new QPushButton;
         connect(btn, &QPushButton::clicked, this, [this, edit, btn]{ pickColor(edit, btn); });
@@ -608,6 +613,7 @@ void ConfigDialog::loadFromStyle()
     m_cageGridCols->setValue(s.cageGridCols());
     m_squareCageQuads->setChecked(s.squareCageQuads());
     m_cpRadius->setValue(s.controlPointRadius());
+    m_hoverCircleRadius->setValue(s.cageHoverCircleRadius());
     m_cpColor->setText(s.controlPointColor().name());
     styleColorButton(m_cpColorBtn,   s.controlPointColor().name());
     m_gridColor->setText(s.cageGridColor().name());
@@ -690,6 +696,7 @@ void ConfigDialog::applyToStyle()
     s.setCageGridCols(m_cageGridCols->value());
     s.setSquareCageQuads(m_squareCageQuads->isChecked());
     s.setControlPointRadius(m_cpRadius->value());
+    s.setCageHoverCircleRadius(m_hoverCircleRadius->value());
     { QColor c(m_cpColor->text());   if (c.isValid()) s.setControlPointColor(c); }
     { QColor c(m_gridColor->text()); if (c.isValid()) s.setCageGridColor(c); }
     { QColor c(m_cageColor->text()); if (c.isValid()) s.setCageWarpColor(c); }

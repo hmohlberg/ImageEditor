@@ -87,6 +87,7 @@ private:
     QCheckBox* m_quadPerspectiveWarp   = nullptr;
     QCheckBox* m_noSelfIntersection    = nullptr;
     QSpinBox*  m_cpRadius           = nullptr;
+    QSpinBox*  m_hoverCircleRadius  = nullptr;
     QLineEdit* m_cpColor            = nullptr;
     QPushButton* m_cpColorBtn       = nullptr;
     QLineEdit* m_gridColor          = nullptr;

@@ -3882,7 +3882,7 @@ void ImageView::finishPolygonDrawing( LayerItem* layer )
     MainWindow *mainWindow = dynamic_cast<MainWindow*>(m_parent);
     if ( mainWindow != nullptr ) {
       mainWindow->setPolygonOperationMode(-2);
-      mainWindow->setPolygonActionText(tr("Create new polygon layer"));
+      mainWindow->setPolygonActionText(tr("Create new layer from polygon"));
       mainWindow->setMainOperationMode(MainWindow::MainOperationMode::CreatePolygon);
       int index = mainWindow->activePolygon(m_activePolygon->name());
       if ( index >= 0 ) {
