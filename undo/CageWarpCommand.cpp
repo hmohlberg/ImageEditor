@@ -26,7 +26,7 @@
 #include "../core/Config.h"
 
 namespace {
-constexpr int warpCacheVersion = 3;
+constexpr int warpCacheVersion = 5;
 }
 
 // ---------------------- Constructor ----------------------
@@ -148,8 +148,7 @@ void CageWarpCommand::redo()
     const bool hasBakedImage = !m_warpedImage.isNull() || !m_cachedWarpedImage.isNull();
     if (!m_skipApplyWarpOnRedo && (m_before != m_after || hasBakedImage)) {
       m_layer->cageMesh().setNeedUpdate(true);
-      m_warpedImage = m_layer->commitCageWarp("CageWarpCommand", m_cachedWarpedImage);
-      m_cachedWarpedImage = QImage();
+      render("CageWarpCommand");
     }
     // For identity cage: nothing changed — skip resetPixmap to preserve exact display.
     m_layer->setPos(m_newPos);
@@ -158,7 +157,65 @@ void CageWarpCommand::redo()
   }
 }
 
+AbstractCommand* CageWarpCommand::clone() const
+{
+    auto* command = new CageWarpCommand(m_layer, m_before, m_after, m_rect, m_newPos, m_rows, m_columns);
+    command->m_renderSettings = m_renderSettings;
+    return command;
+}
+
+QImage CageWarpCommand::render(const QString& caller, bool useCurrentSettings)
+{
+    auto settings = useCurrentSettings ? std::nullopt : m_renderSettings;
+    const QImage image = m_layer->commitCageWarp(caller, useCurrentSettings ? QImage() : m_cachedWarpedImage,
+                                                &settings);
+    if (!image.isNull()) {
+        m_renderSettings = settings;
+        m_warpedImage = image;
+        m_cachedWarpedImage = QImage();
+    }
+    return image;
+}
+
+void CageWarpCommand::resetRenderSettings()
+{
+    m_renderSettings.reset();
+    m_cachedWarpedImage = QImage();
+}
+
 // ---------------------- JSON ----------------------
+std::optional<CagePerspectiveWarp::RenderSettings> CageWarpCommand::readRenderSettings(const QJsonObject& obj)
+{
+    using namespace CagePerspectiveWarp;
+    const QString modelName = obj["quadModel"].toString();
+    const auto interpolation = interpolationFromName(obj["quadInterpolation"].toString());
+    if ((modelName == "homographicQuads" || modelName == "bilinearQuads" || modelName == "triangles") &&
+        interpolation) {
+        const auto model = modelName == "homographicQuads" ? QuadModel::HomographicQuads
+                         : modelName == "triangles" ? QuadModel::Triangles : QuadModel::BilinearQuads;
+        Backend backend = Backend::Cpu;
+        if (obj["warpBackend"].toString() == "opengl") {
+            backend = obj["gpuCageInterpolation"].toString() == "catmullRom"
+                ? Backend::OpenGLCatmullRom : Backend::OpenGLBilinear;
+        }
+        return RenderSettings{model, *interpolation, backend};
+    }
+    return std::nullopt;
+}
+
+void CageWarpCommand::writeRenderSettings(QJsonObject& obj, const CagePerspectiveWarp::RenderSettings& settings)
+{
+    using namespace CagePerspectiveWarp;
+    obj["quadModel"] = EditorStyle::quadModelName(settings.model);
+    obj["quadInterpolation"] = interpolationName(settings.interpolation);
+    obj["warpBackend"] = settings.backend == Backend::Cpu ? "cpu" : "opengl";
+    obj.remove("interpolation"); // obsolete placeholder in older project files
+    if (settings.backend == Backend::Cpu)
+        obj.remove("gpuCageInterpolation");
+    else
+        obj["gpuCageInterpolation"] = settings.backend == Backend::OpenGLCatmullRom ? "catmullRom" : "bilinear";
+}
+
 QJsonObject CageWarpCommand::toJson() const
 {
     QJsonObject obj = AbstractCommand::toJson();
@@ -166,7 +223,8 @@ QJsonObject CageWarpCommand::toJson() const
     obj["type"] = "CageWarp";
     obj["rows"] = m_rows;
     obj["columns"] = m_columns;
-    obj["interpolation"] = m_interpolation;
+    if (m_renderSettings)
+        writeRenderSettings(obj, *m_renderSettings);
 
     QJsonArray cageBeforeObj;
     for (const QPointF& p : m_before) {
@@ -281,8 +339,13 @@ CageWarpCommand* CageWarpCommand::fromJson( const QJsonObject& obj, const QList<
         cmd = new CageWarpCommand(layer, before, after, rect, newPos, rows, columns, parent);
     }
 
-    // Rebuild older caches that used display colors or different coordinates.
-    if (obj["warpedPhysicalImageVersion"].toInt() == warpCacheVersion) {
+    cmd->m_renderSettings = readRenderSettings(obj);
+
+    // Legacy projects did not record the renderer configuration.
+    const int cacheVersion = obj["warpedPhysicalImageVersion"].toInt();
+    // Version 4 OpenGL caches always used linear pixel sampling.
+    if (cmd->m_renderSettings && (cacheVersion == warpCacheVersion ||
+        (cacheVersion == 4 && cmd->m_renderSettings->backend == CagePerspectiveWarp::Backend::Cpu))) {
         const QByteArray ba = QByteArray::fromBase64(
             obj["warpedPhysicalImageData"].toString().toLatin1());
         QImage cached;

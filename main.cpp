@@ -809,8 +809,15 @@ int main( int argc, char *argv[] )
       app->setApplicationVersion(APP_VERSION);
       QJsonObject parsedOptions = parser(app,argc);
       const QString configPath = parsedOptions.value("configPath").toString();
-      if (!configPath.isEmpty())
+      const bool useConfigCageSettings = !configPath.isEmpty();
+      if (useConfigCageSettings) {
+          const QFileInfo config(configPath);
+          if (!config.isFile() || !config.isReadable()) {
+              printError(QString("Cannot read config file '%1'.").arg(configPath));
+              return 1;
+          }
           EditorStyle::instance().load(configPath);
+      }
       QString imagePath = parsedOptions.value("imagePath").toString("");
       QString historyPath = parsedOptions.value("historyPath").toString("");
       const bool projectNone = parsedOptions.value("projectNone").toBool();
@@ -836,7 +843,7 @@ int main( int argc, char *argv[] )
             Config::isWhiteBackgroundImage = loader.hasWhiteBackground();
         }
         ImageProcessor proc(image);
-        if (!proc.process(historyPath, forcedAlphaMasking, false)) {
+        if (!proc.process(historyPath, forcedAlphaMasking, false, useConfigCageSettings)) {
             printError(QString("Cannot convert project '%1'.").arg(historyPath));
             return 1;
         }
@@ -920,7 +927,7 @@ int main( int argc, char *argv[] )
               pf.close();
               qInfo() << "Applying project to BigTIFF (scale factor" << scaleFactor << ")…";
               ok = bigTiffApplyProject(imagePath, outputPath, proj,
-                                       scaleFactor, {}, &errMsg);
+                                       scaleFactor, {}, &errMsg, useConfigCageSettings);
               if (!ok) {
                 printError(QString("BigTIFF project apply failed: %1").arg(errMsg));
                 return 1;
@@ -947,7 +954,7 @@ int main( int argc, char *argv[] )
               ImageProcessor proc(img);
               proc.setIntermediatePath(
                   parsedOptions.value("save-intermediate").toString(""));
-              if (!proc.process(historyPath, forcedAlphaMasking, true)) {
+              if (!proc.process(historyPath, forcedAlphaMasking, true, useConfigCageSettings)) {
                 printError(QString("Processing failed for BigTIFF level."));
                 return 1;
               }
@@ -986,7 +993,7 @@ int main( int argc, char *argv[] )
        saveCurrentCall(argc, argv);
        ImageProcessor proc;
        proc.setIntermediatePath(saveIntermediatePath);
-       if ( !proc.process(historyPath,forcedAlphaMasking,true) ) {
+       if ( !proc.process(historyPath, forcedAlphaMasking, true, useConfigCageSettings) ) {
         printError(QString("Malfunction in ImageProcessor::process(%1).").arg(historyPath));
         return 1;
        }
@@ -997,7 +1004,7 @@ int main( int argc, char *argv[] )
         Config::isWhiteBackgroundImage = loader.hasWhiteBackground();
         ImageProcessor proc(loader.getImage());
         proc.setIntermediatePath(saveIntermediatePath);
-        if ( !proc.process(historyPath,forcedAlphaMasking,true) ) {
+        if ( !proc.process(historyPath, forcedAlphaMasking, true, useConfigCageSettings) ) {
          printError(QString("Malfunction in ImageProcessor::process(%1).").arg(historyPath));
          return 1;
         }

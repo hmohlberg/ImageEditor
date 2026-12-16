@@ -179,6 +179,7 @@ class ImageView : public QGraphicsView
     void printself();
 
     void applyDisplayAdjustments();
+    void refreshCageWarps(bool useCurrentSettings);
     void rotateLayer(LayerItem& layer, double angleDelta);
     void setSuppressIndexChangedAdjustments(bool v) { m_suppressIndexChangedAdjustments = v; }
 

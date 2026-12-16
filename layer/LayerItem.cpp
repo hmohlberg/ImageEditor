@@ -33,7 +33,6 @@
 #include "../undo/CageEditCommand.h"
 #include "../util/Interpolation.h"
 #include "../util/GeometryUtils.h"
-#include "../util/TriangleWarp.h"
 #include "../util/CageWarp.h"
 #include "../util/CagePerspectiveWarp.h"
 
@@ -1035,8 +1034,20 @@ QImage LayerItem::cageWarpSource() const
     return source.convertToFormat(QImage::Format_ARGB32);
 }
 
-QImage LayerItem::commitCageWarp(const QString& caller, const QImage& cachedPhysical)
+CagePerspectiveWarp::RenderSettings LayerItem::currentCageWarpSettings() const
 {
+    using CagePerspectiveWarp::Backend;
+    const auto& style = EditorStyle::instance();
+    Backend backend = Backend::Cpu;
+    if (Config::gpuCageWarpProcessing || style.useGPU())
+        backend = style.gpuCatmullRom() ? Backend::OpenGLCatmullRom : Backend::OpenGLBilinear;
+    return {style.quadModel(), style.quadInterpolation(), backend};
+}
+
+QImage LayerItem::commitCageWarp(const QString& caller, const QImage& cachedPhysical,
+                                std::optional<CagePerspectiveWarp::RenderSettings>* settings)
+{
+    auto renderSettings = (settings && settings->has_value()) ? **settings : currentCageWarpSettings();
     QImage warped;
     if (!m_nogui && !cachedPhysical.isNull()) {
         warped = cachedPhysical;
@@ -1044,10 +1055,12 @@ QImage LayerItem::commitCageWarp(const QString& caller, const QImage& cachedPhys
         m_cageMesh.setOffset(0, 0);
         setOffset(QPointF());
     } else {
-        warped = applyCageWarp(caller, true);
+        warped = applyCageWarp(caller, true, &renderSettings);
     }
     if (warped.isNull())
         return {};
+    if (settings)
+        *settings = renderSettings;
 
     setOriginalImage(warped, ImageType::Warped);
     updateCageDisplay();
@@ -1065,8 +1078,12 @@ void LayerItem::updateCageDisplay()
     applyLutWithTransform(lut);
 }
 
-QImage LayerItem::applyCageWarp(const QString& caller, bool physical)
+QImage LayerItem::applyCageWarp(const QString& caller, bool physical,
+                                CagePerspectiveWarp::RenderSettings* settings)
 {
+    using CagePerspectiveWarp::Backend;
+    auto defaults = currentCageWarpSettings();
+    auto& renderSettings = settings ? *settings : defaults;
     qCDebug(logEditor) << "Applying cage warp" << caller << name() << "physical:" << physical;
     const bool preview = caller == "setCagePoint";
     const QRectF bounds = QPolygonF(m_cageMesh.points()).boundingRect();
@@ -1084,8 +1101,7 @@ QImage LayerItem::applyCageWarp(const QString& caller, bool physical)
     if ( !m_cageMesh.isInitialized(true) ) {
       m_cageMesh.setImage(m_image);
     }
-    if (!m_nogui && !Config::noOpenGL &&
-        (Config::gpuCageWarpProcessing || EditorStyle::instance().useGPU())) {
+    if (!m_nogui && !Config::noOpenGL && renderSettings.backend != Backend::Cpu) {
       qCDebug(logEditor) << "LayerItem::applyCageWarp(): GPU cage warp processing...";
       const bool needsSource = !m_cageWarpRenderer || physical;
       if (!m_cageWarpRenderer)
@@ -1095,7 +1111,8 @@ QImage LayerItem::applyCageWarp(const QString& caller, bool physical)
       m_cageWarpRenderer->setFixedOutputRect(bounds);
       const bool gridReady = sourceReady && m_cageWarpRenderer->setGridSize(m_cageMesh.cols(), m_cageMesh.rows());
       CageWarpRenderer::WarpOptions options;
-      const bool catmullRomMode = EditorStyle::instance().gpuCatmullRom();
+      options.pixelInterpolation = renderSettings.interpolation;
+      const bool catmullRomMode = renderSettings.backend == Backend::OpenGLCatmullRom;
       options.cageInterpolation = catmullRomMode
           ? CageWarpRenderer::CageInterpolation::CatmullRom
           : CageWarpRenderer::CageInterpolation::Bilinear;
@@ -1231,20 +1248,11 @@ QImage LayerItem::applyCageWarp(const QString& caller, bool physical)
     if (!m_cageMesh.needUpdate() && !physical)
         return {};
 
-    QImage rawSource = physical ? source : (preview ? QImage() : cageWarpSource());
-    QImage warped;
-    if (!rawSource.isNull()) {
-        if (EditorStyle::instance().quadPerspectiveWarp())
-            warped = CagePerspectiveWarp::warpByCage(rawSource, m_cageMesh);
-        if (warped.isNull())
-            warped = TriangleWarp::warp(rawSource, rawSource, m_cageMesh).image;
-    }
-    if (physical && warped.isNull())
-        return {};
-
-    if (warped.isNull()) {
-        warped = TriangleWarp::warp(m_image, m_cageMesh.image(), m_cageMesh).image;
-    } else if (!physical && !m_activeLut.isEmpty()) {
+    renderSettings.backend = Backend::Cpu;
+    const QImage rawSource = physical ? source : cageWarpSource();
+    QImage warped = CagePerspectiveWarp::warpByCage(rawSource, m_cageMesh,
+                                                   renderSettings.model, renderSettings.interpolation);
+    if (!warped.isNull() && !physical && !m_activeLut.isEmpty()) {
         // Render a transient preview from the uncolored result without baking it.
         warped = warped.convertToFormat(QImage::Format_ARGB32);
         for (int y = 0; y < warped.height(); ++y) {
@@ -1603,7 +1611,8 @@ void LayerItem::restoreCageState(const CageState& state)
         m_totalTransform = m_cageInitialTransform;
         updateCageDisplay();
     } else {
-        warped = commitCageWarp("restoreCageState");
+        warped = m_cageWarpCommand ? m_cageWarpCommand->render("restoreCageState")
+                                   : commitCageWarp("restoreCageState");
         if (warped.isNull())
             return;
     }

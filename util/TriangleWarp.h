@@ -78,7 +78,7 @@ namespace TriangleWarp
 
   WarpResult warp( QImage & currentImage, const QImage& originalImage, const CageMesh& cageMesh )
   {
-   qCDebug(logEditor) << "TriangleWarp:warp(): useQuads =" << EditorStyle::instance().useCageQuads();
+   qCDebug(logEditor) << "TriangleWarp:warp(): useQuads =" << (EditorStyle::instance().quadModel() != EditorStyle::QuadModel::Triangles);
    {
     if ( cageMesh.pointCount() < 4 ) {
       return { QImage(), QPointF(0,0) }; 
@@ -99,10 +99,10 @@ namespace TriangleWarp
     int rows = cageMesh.rows();
     int cols = cageMesh.cols();
 
-    if ( EditorStyle::instance().useCageQuads() == true ) {
+    if ( EditorStyle::instance().quadModel() != EditorStyle::QuadModel::Triangles ) {
 
      // --- QUAD WARP (default) 
-     if ( EditorStyle::instance().useClaudeQuads() == true ) {
+     if ( EditorStyle::instance().quadModel() == EditorStyle::QuadModel::BilinearQuads ) {
 
       int count = 0;
       int numcalls = 0;

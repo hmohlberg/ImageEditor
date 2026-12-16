@@ -297,7 +297,8 @@ class LayerItem : public QGraphicsPixmapItem
     void resetCageToPixmap();
     QVector<QPointF> cagePoints() const;
     /// Bakes the cage into the layer and returns the uncolored result for project serialization.
-    QImage commitCageWarp(const QString& caller, const QImage& cachedPhysical = {});
+    QImage commitCageWarp(const QString& caller, const QImage& cachedPhysical = {},
+                         std::optional<CagePerspectiveWarp::RenderSettings>* settings = nullptr);
     void enableCage( int cols = -1, int nrows = -1 );
     /// @brief When true, updatePixmap()/resetPixmap() skip setPixmap() — call updatePixmap() once after loading.
     void setSuppressPixmapUpdate( bool v ) { m_suppressPixmapUpdate = v; }
@@ -337,7 +338,9 @@ class LayerItem : public QGraphicsPixmapItem
 
     void init();
     bool isValidMouseEventOperation();
-    QImage applyCageWarp(const QString& caller, bool physical = false);
+    QImage applyCageWarp(const QString& caller, bool physical = false,
+                         CagePerspectiveWarp::RenderSettings* settings = nullptr);
+    CagePerspectiveWarp::RenderSettings currentCageWarpSettings() const;
     QImage transformForDisplay(const QImage& image, const QTransform& transform) const;
     QImage cageWarpSource() const;
     void updateCageDisplay();

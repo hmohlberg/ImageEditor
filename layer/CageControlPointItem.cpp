@@ -45,6 +45,15 @@ void CageControlPointItem::refreshStyle()
     update();
 }
 
+bool CageControlPointItem::sceneEvent(QEvent* event)
+{
+    if (event->type() == QEvent::UngrabMouse && m_dragging) {
+        m_dragging = false;
+        update();
+    }
+    return QGraphicsRectItem::sceneEvent(event);
+}
+
 void CageControlPointItem::mousePressEvent( QGraphicsSceneMouseEvent* e )
 {
     qCDebug(logEditor) << "CageControlPointItem::mousePressEvent(): index =" << m_index;
@@ -57,6 +66,8 @@ void CageControlPointItem::mousePressEvent( QGraphicsSceneMouseEvent* e )
     m_clickOffsetScene = e->scenePos() - m_dragStartScene;
     m_layer->snapshotCageState();
     m_layer->setCageEditing(true);
+    m_dragging = true;
+    update();
     if (e->modifiers() & Qt::ControlModifier) {
         m_layer->setOpacity(EditorStyle::instance().layerOverlayOpacity());
         m_layer->setRedOverlay(true);
@@ -88,6 +99,8 @@ void CageControlPointItem::mouseMoveEvent( QGraphicsSceneMouseEvent* e )
 void CageControlPointItem::mouseReleaseEvent( QGraphicsSceneMouseEvent* e )
 {
   qCDebug(logEditor) << "CageControlPointItem::mouseReleaseEvent((): Processing...";
+  m_dragging = false;
+  update();
   {
     if ( m_layer == nullptr ) return;
     if ( !(e->modifiers() & Qt::ControlModifier) ) {
@@ -111,6 +124,10 @@ QRectF CageControlPointItem::boundingRect() const
 
 void CageControlPointItem::paint( QPainter* painter, const QStyleOptionGraphicsItem* option, QWidget* widget )
 {
+    // Suppress painting while keeping Qt's mouse grab and the handle's hit area.
+    if (m_dragging && EditorStyle::instance().hideCageControlPointWhileDragging())
+        return;
+
     if ( !m_hovered ) {
         QGraphicsRectItem::paint(painter, option, widget);
         return;

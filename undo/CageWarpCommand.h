@@ -23,6 +23,9 @@
 #include <QRectF>
 
 #include "AbstractCommand.h"
+#include "../util/CagePerspectiveWarp.h"
+
+#include <optional>
 
 class LayerItem;
 
@@ -35,8 +38,8 @@ class CageWarpCommand : public AbstractCommand
                        const QVector<QPointF>& after, const QRectF& rect, const QPointF& newPos,
                        int rows, int columns, QUndoCommand* parent = nullptr );
 
-    QString type() const override { return "LassoCut"; }
-    AbstractCommand* clone() const override { return new CageWarpCommand(m_layer, m_before, m_after, m_rect, m_newPos, m_rows, m_columns); }
+    QString type() const override { return "CageWarp"; }
+    AbstractCommand* clone() const override;
     
     void undo() override;
     void redo() override;
@@ -45,6 +48,8 @@ class CageWarpCommand : public AbstractCommand
     int id() const override { return 1002; }
     
     QJsonObject toJson() const override;
+    static std::optional<CagePerspectiveWarp::RenderSettings> readRenderSettings(const QJsonObject& obj);
+    static void writeRenderSettings(QJsonObject& obj, const CagePerspectiveWarp::RenderSettings& settings);
     static CageWarpCommand* fromJson( const QJsonObject& obj, const QList<LayerItem*>& layers, QUndoCommand* parent = nullptr );
     
     void pushNewWarpStep( const QPointF& pos, const QVector<QPointF>& points );
@@ -67,7 +72,8 @@ class CageWarpCommand : public AbstractCommand
         m_cachedWarpedImage = QImage();
     }
 
-    void setImage( const QImage& image ) { m_warpedImage = image; }
+    QImage render(const QString& caller, bool useCurrentSettings = false);
+    void resetRenderSettings();
     void setSkipApplyWarpOnRedo( bool skip ) { m_skipApplyWarpOnRedo = skip; }
     void updateNewPos( const QPointF& pos ) { m_newPos = pos; }
     void save_image() {
@@ -88,7 +94,7 @@ class CageWarpCommand : public AbstractCommand
     int m_rows = 0;
     int m_columns = 0;
     
-    QString m_interpolation = "trlinear";
+    std::optional<CagePerspectiveWarp::RenderSettings> m_renderSettings;
     
     QRectF m_rect;
     QRectF m_oldSceneRect;

@@ -30,6 +30,7 @@ class QComboBox;
 class QPushButton;
 class QWidget;
 class QFormLayout;
+class QTimer;
 
 class ConfigDialog : public QDialog
 {
@@ -40,6 +41,9 @@ public:
     void loadFromStyle();
 
     void done(int result) override;
+
+signals:
+    void settingsApplied();
 
 private slots:
     void onSave();
@@ -68,6 +72,8 @@ private:
     QCheckBox*  m_saveCageWarpCache  = nullptr;
     QCheckBox*  m_crosshair         = nullptr;
     QCheckBox*  m_showDocksAtStartup = nullptr;
+    QCheckBox*  m_liveConfigUpdate   = nullptr;
+    QTimer*     m_liveUpdateTimer    = nullptr;
     QSpinBox*   m_cursorSize        = nullptr;
     QLineEdit*  m_cursorFillColor   = nullptr;
     QPushButton* m_cursorFillBtn    = nullptr;
@@ -77,17 +83,17 @@ private:
 
     // ---- Cage ----
     QSpinBox*  m_cageGridWidth      = nullptr;
-    QCheckBox* m_claudeQuads        = nullptr;
-    QCheckBox* m_cageQuads          = nullptr;
+    QComboBox* m_quadModel          = nullptr;
+    QComboBox* m_quadInterpolation  = nullptr;
     QCheckBox* m_gpu                = nullptr;
     QCheckBox* m_gpuCatmullRom      = nullptr;
     QLabel*    m_gpuCatmullRomLabel = nullptr;
     QCheckBox* m_liveWarp              = nullptr;
     QLabel*    m_liveWarpLabel         = nullptr;
-    QCheckBox* m_quadPerspectiveWarp   = nullptr;
     QCheckBox* m_noSelfIntersection    = nullptr;
     QSpinBox*  m_cpRadius           = nullptr;
     QSpinBox*  m_hoverCircleRadius  = nullptr;
+    QCheckBox* m_hideControlPointWhileDragging = nullptr;
     QLineEdit* m_cpColor            = nullptr;
     QPushButton* m_cpColorBtn       = nullptr;
     QLineEdit* m_gridColor          = nullptr;
@@ -131,7 +137,4 @@ private:
     QPushButton* m_lamaModelBrowse  = nullptr;
     QLabel*      m_lamaModelStatus  = nullptr;
 
-signals:
-    void displayAdjustmentChanged(int brightness, int contrast);
-    void cursorChanged(int size, const QColor& fill, const QColor& border);
 };

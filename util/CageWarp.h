@@ -32,6 +32,7 @@
 #include <QSize>
 #include <QSurface>
 #include <QSurfaceFormat>
+#include "CagePerspectiveWarp.h"
 #include <QVector>
 
 #include <algorithm>
@@ -70,6 +71,7 @@ class CageWarpRenderer
         WarpBackend backend;
         int inverseIterations;
         int meshSubdivisions;
+        CagePerspectiveWarp::QuadInterpolation pixelInterpolation = CagePerspectiveWarp::QuadInterpolation::Linear;
 
         WarpOptions(
             CageInterpolation cageInterpolation_ = CageInterpolation::Bilinear,
@@ -247,8 +249,10 @@ class CageWarpRenderer
         QImage result = (options.backend == WarpBackend::RasterizedMesh)
             ? warpRasterizedMeshCurrent(warpedGridPoints, outputOrigin, options)
             : warpInverseFieldCurrent(warpedGridPoints, outputOrigin, options);
-        if (!result.isNull())
+        if (!result.isNull()) {
             m_cachedFboPoints = warpedGridPoints;
+            m_cachedPixelInterpolation = options.pixelInterpolation;
+        }
         return result;
     }
 
@@ -268,6 +272,7 @@ class CageWarpRenderer
         // Preconditions for partial update
         if (!m_hasFixedOutputRect || dirtyQuadIndices.isEmpty()
             || baseImage.isNull()
+            || options.pixelInterpolation != m_cachedPixelInterpolation
             || prevPoints.size() != warpedGridPoints.size()
             || warpedGridPoints.size() != m_gridColumns * m_gridRows)
             return QImage();
@@ -292,8 +297,10 @@ class CageWarpRenderer
         QImage result = (options.backend == WarpBackend::RasterizedMesh)
             ? warpPartialRasterizedMeshCurrent(warpedGridPoints, dirtyRect, baseImage, outputOrigin, options, fboIsCurrent)
             : warpPartialInverseFieldCurrent(warpedGridPoints, dirtyRect, baseImage, outputOrigin, options, fboIsCurrent);
-        if (!result.isNull())
+        if (!result.isNull()) {
             m_cachedFboPoints = warpedGridPoints;
+            m_cachedPixelInterpolation = options.pixelInterpolation;
+        }
         return result;
     }
 
@@ -634,6 +641,63 @@ class CageWarpRenderer
         return true;
     }
 
+    static const char* imageSamplingShaderSource()
+    {
+        return R"(
+            #version 330 core
+
+            uniform sampler2D uImage;
+            uniform int uPixelInterpolation;
+
+            vec4 sourceTexel(ivec2 position, ivec2 size)
+            {
+                position = clamp(position, ivec2(0), size - ivec2(1));
+                return texelFetch(uImage, ivec2(position.x, size.y - 1 - position.y), 0);
+            }
+
+            // Mitchell–Netravali, B = C = 1/3, as in the CPU filter.
+            float mitchell(float distance)
+            {
+                if (distance < 1.0)
+                    return ((21.0 * distance - 36.0) * distance * distance + 16.0) / 18.0;
+                float remaining = 2.0 - distance;
+                return remaining * remaining * (8.0 - 7.0 * distance) / 18.0;
+            }
+
+            vec4 mitchellWeights(float f)
+            {
+                return vec4(mitchell(1.0 + f), mitchell(f), mitchell(1.0 - f), mitchell(2.0 - f));
+            }
+
+            vec4 sampleImage(vec2 sourceUv)
+            {
+                if (uPixelInterpolation == 1)
+                    return texture(uImage, vec2(sourceUv.x, 1.0 - sourceUv.y));
+
+                ivec2 size = textureSize(uImage, 0);
+                if (uPixelInterpolation == 0)
+                    return sourceTexel(ivec2(floor(sourceUv * vec2(size))), size);
+
+                vec2 position = clamp(sourceUv * vec2(size) - 0.5, vec2(0.0), vec2(size - 1));
+                ivec2 base = ivec2(position);
+                vec2 fraction = position - vec2(base);
+                vec4 wx = mitchellWeights(fraction.x);
+                vec4 wy = mitchellWeights(fraction.y);
+                vec4 sum = vec4(0.0);
+                for (int j = 0; j < 4; ++j) {
+                    for (int i = 0; i < 4; ++i) {
+                        vec4 c = sourceTexel(base + ivec2(i - 1, j - 1), size);
+                        sum += wx[i] * wy[j] * vec4(c.rgb * c.a, c.a);
+                    }
+                }
+                // Clamp in premultiplied space, then return straight RGBA.
+                float alpha = clamp(sum.a, 0.0, 1.0);
+                vec3 rgb = clamp(sum.rgb, vec3(0.0), vec3(alpha));
+                return alpha > 0.0 ? vec4(rgb / alpha, alpha) : vec4(0.0);
+            }
+        )";
+    }
+
     bool createInverseProgram()
     {
         static const char* vertexShaderSource = R"(
@@ -651,10 +715,7 @@ class CageWarpRenderer
             }
         )";
 
-        static const char* fragmentShaderSource = R"(
-            #version 330 core
-
-            uniform sampler2D uImage;
+        const QByteArray fragmentShaderSource = QByteArray(imageSamplingShaderSource()) + R"(
             uniform sampler2D uCage;
 
             uniform vec2 uImageSize;
@@ -833,7 +894,7 @@ class CageWarpRenderer
                     return;
                 }
 
-                fragColor = texture(uImage, vec2(sourceUv.x, 1.0 - sourceUv.y));
+                fragColor = sampleImage(sourceUv);
             }
         )";
 
@@ -884,17 +945,13 @@ class CageWarpRenderer
             }
         )";
 
-        static const char* fragmentShaderSource = R"(
-            #version 330 core
-
-            uniform sampler2D uImage;
-
+        const QByteArray fragmentShaderSource = QByteArray(imageSamplingShaderSource()) + R"(
             in vec2 vSourceUv;
             out vec4 fragColor;
 
             void main()
             {
-                fragColor = texture(uImage, vec2(vSourceUv.x, 1.0 - vSourceUv.y));
+                fragColor = sampleImage(vSourceUv);
             }
         )";
 
@@ -1079,6 +1136,7 @@ class CageWarpRenderer
 
         m_meshProgram->bind();
         m_meshProgram->setUniformValue("uImage", 0);
+        m_meshProgram->setUniformValue("uPixelInterpolation", int(options.pixelInterpolation));
         m_meshProgram->setUniformValue("uOutputSize",   float(outW), float(outH));
         m_meshProgram->setUniformValue("uOutputOrigin", float(outX), float(outY));
         m_imageTexture->bind(0);
@@ -1159,6 +1217,7 @@ class CageWarpRenderer
         m_fullscreenVao.bind();
         m_inverseProgram->bind();
         m_inverseProgram->setUniformValue("uImage", 0);
+        m_inverseProgram->setUniformValue("uPixelInterpolation", int(options.pixelInterpolation));
         m_inverseProgram->setUniformValue("uCage",  1);
         m_inverseProgram->setUniformValue("uImageSize",        float(m_sourceSize.width()), float(m_sourceSize.height()));
         m_inverseProgram->setUniformValue("uOutputSize",       float(outW), float(outH));
@@ -1232,6 +1291,7 @@ class CageWarpRenderer
         m_inverseProgram->bind();
 
         m_inverseProgram->setUniformValue("uImage", 0);
+        m_inverseProgram->setUniformValue("uPixelInterpolation", int(options.pixelInterpolation));
         m_inverseProgram->setUniformValue("uCage", 1);
         m_inverseProgram->setUniformValue("uImageSize", float(m_sourceSize.width()), float(m_sourceSize.height()));
         m_inverseProgram->setUniformValue("uOutputSize", float(outW), float(outH));
@@ -1306,6 +1366,7 @@ class CageWarpRenderer
 
         m_meshProgram->bind();
         m_meshProgram->setUniformValue("uImage", 0);
+        m_meshProgram->setUniformValue("uPixelInterpolation", int(options.pixelInterpolation));
         m_meshProgram->setUniformValue("uOutputSize", float(outW), float(outH));
         m_meshProgram->setUniformValue("uOutputOrigin", float(outX), float(outY));
 
@@ -1426,5 +1487,6 @@ class CageWarpRenderer
     // When warpPartial() is called with prevPoints == m_cachedFboPoints,
     // the FBO already holds the right base image — uploadBaseImageToFbo() is skipped.
     QVector<QPointF> m_cachedFboPoints;
+    CagePerspectiveWarp::QuadInterpolation m_cachedPixelInterpolation = CagePerspectiveWarp::QuadInterpolation::Linear;
 
 };

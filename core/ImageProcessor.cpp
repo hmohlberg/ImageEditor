@@ -413,7 +413,8 @@ static bool compactPolygonLayer(QJsonObject& layer, QJsonArray& history, const Q
     return true;
 }
 
-bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, bool processHistory ) 
+bool ImageProcessor::process(const QString& filePath, bool forcedAlphaMasking, bool processHistory,
+                             bool useConfigCageSettings)
 {
  qDebug() << "ImageProcessor::process(): filePath='" << filePath << "', forcedAlphaMasking =" << forcedAlphaMasking << ", processHistory =" << processHistory;
  { 
@@ -467,6 +468,22 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
     }
 
     QJsonArray undoStack = root["undoStack"].toArray();
+    if (useConfigCageSettings) {
+        const auto& style = EditorStyle::instance();
+        const CagePerspectiveWarp::RenderSettings settings{
+            style.quadModel(), style.quadInterpolation(), CagePerspectiveWarp::Backend::Cpu};
+        for (auto entry : undoStack) {
+            auto command = entry.toObject();
+            const auto type = command["type"].toString();
+            if (type != "CageWarp" && type != "CageWarpCommand")
+                continue;
+            CageWarpCommand::writeRenderSettings(command, settings);
+            // The baked pixels may belong to a different renderer configuration.
+            command.remove("warpedPhysicalImageData");
+            command.remove("warpedPhysicalImageVersion");
+            entry = command;
+        }
+    }
     const bool compact = EditorStyle::instance().compactPolygonLayers();
     const auto cutRecipes = (processHistory || compact) && !m_image.isNull()
         ? PolygonLayerData::recipes(undoStack, m_image.size())
@@ -691,7 +708,7 @@ bool ImageProcessor::process( const QString& filePath, bool forcedAlphaMasking, 
     QVector<QRgb> identityLut(256);
     for (int i = 0; i < identityLut.size(); ++i)
         identityLut[i] = qRgb(i, i, i);
-    QJsonArray undoArray = root["undoStack"].toArray();
+    QJsonArray undoArray = undoStack;
     if ( Config::concatenate )
         undoArray = concatenateTransforms(undoArray);
     for ( const QJsonValue& v : undoArray ) {

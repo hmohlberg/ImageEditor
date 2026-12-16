@@ -49,5 +49,6 @@ bool bigTiffApplyProject(
     const QJsonObject& project,
     int scaleFactor,
     std::function<bool(int)> progress = {},
-    QString* errorOut = nullptr
+    QString* errorOut = nullptr,
+    bool useConfigCageSettings = false
 );

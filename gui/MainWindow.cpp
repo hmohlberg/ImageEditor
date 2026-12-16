@@ -4859,84 +4859,74 @@ double MainWindow::getLayerOperationParameter( int mode )
 void MainWindow::showConfig()
 {
   qCDebug(logEditor) << "MainWindow::showConfig(): Processing...";
-  const EditorStyle& style = EditorStyle::instance();
-  const bool overviewWasEnabled = style.showOverviewMap();
-  const bool histogramWasEnabled = style.showHistogram();
   ConfigDialog dlg(this);
-  // Live preview of brightness/contrast changes while the dialog is open.
-  connect(&dlg, &ConfigDialog::cursorChanged, this, [](int size, const QColor& fill, const QColor& border) {
-      QApplication::restoreOverrideCursor();
-      setEnlargedStandardCursor(size, fill, border);
-  });
-  connect(&dlg, &ConfigDialog::displayAdjustmentChanged, this, [this](int b, int c) {
-      m_imageView->setBrightness(b);
-      m_imageView->setContrast(c);
+  connect(&dlg, &ConfigDialog::settingsApplied, this,
+          [this, previous = EditorStyle::instance()]() mutable {
+      const auto& style = EditorStyle::instance();
+      if (style.cursorSize() != previous.cursorSize() ||
+          style.cursorFillColor() != previous.cursorFillColor() ||
+          style.cursorBorderColor() != previous.cursorBorderColor()) {
+          QApplication::restoreOverrideCursor();
+          setEnlargedStandardCursor(style.cursorSize(), style.cursorFillColor(), style.cursorBorderColor());
+      }
+      if (style.lamaModelPath() != previous.lamaModelPath() && m_inpaintModelCombo) {
+          auto* model = qobject_cast<QStandardItemModel*>(m_inpaintModelCombo->model());
+          if (model && model->rowCount() > 1) {
+              const bool available = LaMaInpainting::isAvailable();
+              auto* item = model->item(1);
+              item->setText(available ? tr("LaMa (AI)") : tr("LaMa (not available)"));
+              item->setEnabled(available);
+              if (!available && m_inpaintModelCombo->currentIndex() == 1)
+                  m_inpaintModelCombo->setCurrentIndex(0);
+          }
+      }
+
+      if (m_layerDock->isVisible()) {
+          if (m_overviewDock && style.showOverviewMap() != previous.showOverviewMap())
+              m_overviewDock->setVisible(style.showOverviewMap());
+          if (m_histogramDock && style.showHistogram() != previous.showHistogram())
+              m_histogramDock->setVisible(style.showHistogram());
+      }
+
+      if (style.brightness() != previous.brightness() || style.contrast() != previous.contrast()) {
+          const int brightness = style.brightness();
+          const int contrast = style.contrast();
+          m_imageView->setBrightness(brightness);
+          m_imageView->setContrast(contrast);
 #ifdef HASTIFF
-      m_bigTiffViewer->setBrightness(b);
-      m_bigTiffViewer->setContrast(c);
+          m_bigTiffViewer->setBrightness(brightness);
+          m_bigTiffViewer->setContrast(contrast);
 #endif
 #ifdef HASHDF5
-      m_hdf5Viewer->setBrightness(b);
-      m_hdf5Viewer->setContrast(c);
+          m_hdf5Viewer->setBrightness(brightness);
+          m_hdf5Viewer->setContrast(contrast);
 #endif
+      }
+
+      const bool cageRenderingChanged = style.quadModel() != previous.quadModel() ||
+          style.quadInterpolation() != previous.quadInterpolation() ||
+          style.useGPU() != previous.useGPU() ||
+          style.gpuCatmullRom() != previous.gpuCatmullRom();
+      if (cageRenderingChanged || style.interpolationMode() != previous.interpolationMode())
+          m_imageView->refreshCageWarps(cageRenderingChanged);
+      if (style.interpolationMode() != previous.interpolationMode())
+          m_imageView->applyDisplayAdjustments();
+
+      m_crosshairAction->setChecked(style.crosshair());
+      m_rotationLayerAngleSpin->setSingleStep(style.rotationSingleStep());
+      for (auto* item : m_imageView->getScene()->items()) {
+          if (auto* cp = dynamic_cast<CageControlPointItem*>(item))
+              cp->refreshStyle();
+          else if (auto* ov = dynamic_cast<CageOverlayItem*>(item))
+              ov->update();
+          else if (auto* ep = dynamic_cast<EditablePolygonItem*>(item))
+              ep->refreshStyle();
+      }
+      m_imageView->viewport()->update();
       scheduleOverviewRefresh();
+      previous = style;
   });
   dlg.exec();
-  // Re-apply cursor — size or color may have changed in the dialog.
-  {
-      const EditorStyle& s = EditorStyle::instance();
-      QApplication::restoreOverrideCursor();
-      setEnlargedStandardCursor(s.cursorSize(), s.cursorFillColor(), s.cursorBorderColor());
-  }
-  // Re-check LaMa availability — model path may have changed in the config dialog.
-  if ( m_inpaintModelCombo ) {
-      auto* sm = qobject_cast<QStandardItemModel*>(m_inpaintModelCombo->model());
-      if ( sm && sm->rowCount() > 1 ) {
-          const bool lamaOk = LaMaInpainting::isAvailable();
-          QStandardItem* lamaItem = sm->item(1);
-          lamaItem->setText(lamaOk ? tr("LaMa (AI)") : tr("LaMa (not available)"));
-          lamaItem->setEnabled(lamaOk);
-          if ( !lamaOk && m_inpaintModelCombo->currentIndex() == 1 )
-              m_inpaintModelCombo->setCurrentIndex(0);
-      }
-  }
-  // Apply changed dock preferences without overwriting manual visibility choices.
-  if (m_layerDock->isVisible()) {
-      if (m_overviewDock && style.showOverviewMap() != overviewWasEnabled)
-          m_overviewDock->setVisible(style.showOverviewMap());
-      if (m_histogramDock && style.showHistogram() != histogramWasEnabled)
-          m_histogramDock->setVisible(style.showHistogram());
-  }
-  // Apply final brightness/contrast to all viewers in case live preview was not in sync.
-  {
-      const int b = EditorStyle::instance().brightness();
-      const int c = EditorStyle::instance().contrast();
-      m_imageView->setBrightness(b);
-      m_imageView->setContrast(c);
-#ifdef HASTIFF
-      m_bigTiffViewer->setBrightness(b);
-      m_bigTiffViewer->setContrast(c);
-#endif
-#ifdef HASHDF5
-      m_hdf5Viewer->setBrightness(b);
-      m_hdf5Viewer->setContrast(c);
-#endif
-      scheduleOverviewRefresh();
-  }
-  // Update rotation spin box step size if it changed.
-  if ( m_rotationLayerAngleSpin )
-      m_rotationLayerAngleSpin->setSingleStep(EditorStyle::instance().rotationSingleStep());
-  // Refresh all cage control points and overlay items so size/colour changes take effect immediately.
-  if ( m_imageView && m_imageView->getScene() ) {
-    for ( QGraphicsItem* item : m_imageView->getScene()->items() ) {
-      if ( auto* cp = dynamic_cast<CageControlPointItem*>(item) )
-        cp->refreshStyle();
-      else if ( auto* ov = dynamic_cast<CageOverlayItem*>(item) )
-        ov->update();
-      else if ( auto* ep = dynamic_cast<EditablePolygonItem*>(item) )
-        ep->refreshStyle();
-    }
-  }
 }
 
 void MainWindow::editLayer(Layer* layer)

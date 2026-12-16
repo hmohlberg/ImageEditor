@@ -37,7 +37,7 @@ namespace QuadWarp
   
   WarpResult warp( const QImage& originalImage, const CageMesh& cageMesh )
   {
-   qDebug() << "QuadWarp:warp(): useQuads =" << EditorStyle::instance().useCageQuads() << ", pointId =" << cageMesh.activeCagePointId();
+   qDebug() << "QuadWarp:warp(): useQuads =" << (EditorStyle::instance().quadModel() != EditorStyle::QuadModel::Triangles) << ", pointId =" << cageMesh.activeCagePointId();
    {
     if ( cageMesh.pointCount() < 4 ) {
       return { QImage(), QPointF(0,0) }; 

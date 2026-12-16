@@ -32,6 +32,7 @@ class CageControlPointItem : public QGraphicsRectItem
 
  protected:
  
+    bool sceneEvent(QEvent* event) override;
     void mousePressEvent( QGraphicsSceneMouseEvent* ) override;
     void mouseMoveEvent( QGraphicsSceneMouseEvent* ) override;
     void mouseReleaseEvent( QGraphicsSceneMouseEvent* ) override;
@@ -46,6 +47,7 @@ class CageControlPointItem : public QGraphicsRectItem
     QPointF m_clickOffsetScene;
     int m_index;
     bool m_hovered = false;
+    bool m_dragging = false;
     int m_hoverCircleRadius = 0;
 
 };

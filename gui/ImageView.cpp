@@ -27,6 +27,7 @@
 #include "../layer/EditablePolygon.h"
 #include "../layer/EditablePolygonItem.h"
 #include "../layer/TransformOverlay.h"
+#include "../layer/CageOverlayItem.h"
 #include "../undo/EditablePolygonCommand.h"
 #include "../undo/GuardedUndoStack.h"
 #include "../undo/PaintCommand.h"
@@ -1074,6 +1075,42 @@ QVector<QRgb> ImageView::displayLut() const
     return effectiveLut;
 }
 
+void ImageView::refreshCageWarps(bool useCurrentSettings)
+{
+    const int current = m_undoStack->index();
+    int firstWarp = current;
+    for (int i = 0; i < current; ++i) {
+        const auto* command = dynamic_cast<const CageWarpCommand*>(m_undoStack->command(i));
+        if (command && !command->isSilent() && !command->isDeleted() && command->layer() &&
+            command->layer()->scene() == m_scene && command->layer()->cageApplied()) {
+            firstWarp = qMin(firstWarp, i);
+            if (useCurrentSettings)
+                const_cast<CageWarpCommand*>(command)->resetRenderSettings();
+        }
+    }
+    if (firstWarp == current)
+        return;
+
+    QHash<LayerItem*, bool> cageVisibility;
+    for (auto* item : m_scene->items()) {
+        if (auto* overlay = dynamic_cast<CageOverlayItem*>(item)) {
+            if (auto* layer = dynamic_cast<LayerItem*>(overlay->parentItem()))
+                cageVisibility.insert(layer, overlay->isVisible());
+        }
+    }
+
+    // Reapply later commands so changes such as mask edits and transforms
+    // are evaluated on the newly rendered warp.
+    const QSignalBlocker blockHistorySignals(m_undoStack);
+    const QScopedValueRollback<bool> preventPolygonNavigation(m_navigatingPolygonStack, true);
+    m_undoStack->setIndex(firstWarp);
+    m_undoStack->setIndex(current);
+    for (auto it = cageVisibility.cbegin(); it != cageVisibility.cend(); ++it)
+        it.key()->setCageVisible(LayerItem::OperationMode::CageWarp, it.value());
+
+    applyDisplayAdjustments();
+}
+
 void ImageView::applyDisplayAdjustments()
 {
     if (!m_scene)
@@ -1760,13 +1797,9 @@ void ImageView::mouseReleaseEvent( QMouseEvent* event )
            m_undoStack->resetClean();
          }
          if( selectedCageLayer ) {
-           const QImage warpedResult = selectedCageLayer->commitCageWarp("ImageView::1");
-           if( !warpedResult.isNull() ) {
-             if ( selectedCageLayer->getCageWarpCommand() ) {
-               selectedCageLayer->getCageWarpCommand()->setImage(warpedResult);  // store for JSON serialization
-               // Save the normalized cage origin for replay.
-               selectedCageLayer->getCageWarpCommand()->updateNewPos(selectedCageLayer->pos());
-             }
+           if (auto* command = selectedCageLayer->getCageWarpCommand()) {
+             if (!command->render("ImageView::1", true).isNull())
+                 command->updateNewPos(selectedCageLayer->pos());
            }
          }
          // Push cage-edit undo entry (per-layer stack, keeps cage session open)
@@ -2300,10 +2333,9 @@ void ImageView::initCageWarpForLayer( LayerItem *layerItem )
             m_selectedCageLayer->cageMesh().points() ==
             m_selectedCageLayer->cageMesh().originalPoints();
         if ( !cageIsIdentity ) {
-          const QImage warpedResult = m_selectedCageLayer->commitCageWarp("ImageView::2");
-          if (!warpedResult.isNull() && m_selectedCageLayer->getCageWarpCommand()) {
-            m_selectedCageLayer->getCageWarpCommand()->setImage(warpedResult);
-            m_selectedCageLayer->getCageWarpCommand()->updateNewPos(m_selectedCageLayer->pos());
+          if (auto* command = m_selectedCageLayer->getCageWarpCommand()) {
+            if (!command->render("ImageView::2", true).isNull())
+                command->updateNewPos(m_selectedCageLayer->pos());
           }
         }
      }

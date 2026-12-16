@@ -34,6 +34,7 @@
 #include <QGroupBox>
 #include <QLabel>
 #include <QDialogButtonBox>
+#include <QTimer>
 #include <QFileDialog>
 #include <QMessageBox>
 #include <QColorDialog>
@@ -163,6 +164,32 @@ ConfigDialog::ConfigDialog(QWidget* parent)
 
     loadFromStyle();
     updateTitle();
+
+    m_liveUpdateTimer = new QTimer(this);
+    m_liveUpdateTimer->setSingleShot(true);
+    m_liveUpdateTimer->setInterval(100);
+    connect(m_liveUpdateTimer, &QTimer::timeout, this, [this] {
+        applyToStyle();
+        emit settingsApplied();
+    });
+    const auto scheduleUpdate = [this] {
+        if (m_liveConfigUpdate->isChecked())
+            m_liveUpdateTimer->start();
+        else
+            m_liveUpdateTimer->stop();
+    };
+    for (auto* editor : tabs->findChildren<QCheckBox*>())
+        connect(editor, &QCheckBox::toggled, this, scheduleUpdate);
+    for (auto* editor : tabs->findChildren<QComboBox*>())
+        connect(editor, &QComboBox::currentIndexChanged, this, scheduleUpdate);
+    for (auto* editor : tabs->findChildren<QSpinBox*>())
+        connect(editor, &QSpinBox::valueChanged, this, scheduleUpdate);
+    for (auto* editor : tabs->findChildren<QDoubleSpinBox*>())
+        connect(editor, &QDoubleSpinBox::valueChanged, this, scheduleUpdate);
+    for (auto* editor : tabs->findChildren<QLineEdit*>()) {
+        if (!qobject_cast<QAbstractSpinBox*>(editor->parentWidget()))
+            connect(editor, &QLineEdit::textChanged, this, scheduleUpdate);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -215,26 +242,19 @@ QWidget* ConfigDialog::buildMainTab()
     row(tr("Show docks at startup"), m_showDocksAtStartup,
         tr("Show all dock panels automatically when the application starts."));
 
+    m_liveConfigUpdate = new QCheckBox;
+    row(tr("Apply changes immediately"), m_liveConfigUpdate,
+        tr("Preview changes in the editor while this dialog is open."));
+
     m_cursorSize = new CursorSizeSpinBox; m_cursorSize->setRange(0, 128);
     m_cursorSize->setSpecialValueText(tr("0 (system default)"));
     row(tr("Cursor size"), m_cursorSize,
         tr("Size of the custom cursor in pixels. 0 = use the system default cursor without any override."));
 
-    auto emitCursorChanged = [this]() {
-        QColor fill(m_cursorFillColor   ? m_cursorFillColor->text()   : QString());
-        QColor border(m_cursorBorderColor ? m_cursorBorderColor->text() : QString());
-        if ( !fill.isValid() )   fill   = EditorStyle::instance().cursorFillColor();
-        if ( !border.isValid() ) border = EditorStyle::instance().cursorBorderColor();
-        emit cursorChanged(m_cursorSize->value(), fill, border);
-    };
-    connect(m_cursorSize, QOverload<int>::of(&QSpinBox::valueChanged),
-            this, [emitCursorChanged](int) { emitCursorChanged(); });
-
     // color rows
     m_cursorFillColor = new QLineEdit;
     m_cursorFillBtn   = new QPushButton;
     connect(m_cursorFillBtn, &QPushButton::clicked, this, [this]{ pickColor(m_cursorFillColor, m_cursorFillBtn); });
-    connect(m_cursorFillColor, &QLineEdit::textChanged, this, [emitCursorChanged](const QString&) { emitCursorChanged(); });
     {
         QHBoxLayout* hl = new QHBoxLayout; hl->setContentsMargins(0,0,0,0); hl->addWidget(m_cursorFillColor); hl->addWidget(m_cursorFillBtn);
         QWidget* cw = new QWidget; cw->setLayout(hl);
@@ -244,7 +264,6 @@ QWidget* ConfigDialog::buildMainTab()
     m_cursorBorderColor = new QLineEdit;
     m_cursorBorderBtn   = new QPushButton;
     connect(m_cursorBorderBtn, &QPushButton::clicked, this, [this]{ pickColor(m_cursorBorderColor, m_cursorBorderBtn); });
-    connect(m_cursorBorderColor, &QLineEdit::textChanged, this, [emitCursorChanged](const QString&) { emitCursorChanged(); });
     {
         QHBoxLayout* hl = new QHBoxLayout; hl->setContentsMargins(0,0,0,0); hl->addWidget(m_cursorBorderColor); hl->addWidget(m_cursorBorderBtn);
         QWidget* cw = new QWidget; cw->setLayout(hl);
@@ -278,13 +297,22 @@ QWidget* ConfigDialog::buildCageTab()
         f->addRow(lbl, widget);
     };
 
-    m_claudeQuads = new QCheckBox;
-    row(tr("Claude quads"), m_claudeQuads,
-        tr("Uses Claude's quad subdivision algorithm for cage warping."));
+    using QuadModel = EditorStyle::QuadModel;
+    using QuadInterpolation = EditorStyle::QuadInterpolation;
+    m_quadModel = new QComboBox;
+    m_quadModel->addItem(tr("Homographic quads"), int(QuadModel::HomographicQuads));
+    m_quadModel->addItem(tr("Bilinear quads"), int(QuadModel::BilinearQuads));
+    m_quadModel->addItem(tr("Triangles"), int(QuadModel::Triangles));
+    row(tr("Quad model (CPU)"), m_quadModel,
+        tr("Geometry used for each cell in the CPU cage warp. Homographic quads use a projective interior "
+           "with shared linear edges. Triangles meet at the center of each convex cell."));
 
-    m_cageQuads = new QCheckBox;
-    row(tr("Cage quads"), m_cageQuads,
-        tr("Activates quad-based cage control instead of triangulation."));
+    m_quadInterpolation = new QComboBox;
+    m_quadInterpolation->addItem(tr("Nearest"), int(QuadInterpolation::Nearest));
+    m_quadInterpolation->addItem(tr("Linear"), int(QuadInterpolation::Linear));
+    m_quadInterpolation->addItem(tr("Bicubic (Mitchell–Netravali)"), int(QuadInterpolation::MitchellNetravali));
+    row(tr("Quad interpolation"), m_quadInterpolation,
+        tr("Pixel sampling used for CPU and OpenGL cage warps."));
 
     m_gpu = new QCheckBox;
     row(tr("Use GPU"), m_gpu,
@@ -315,10 +343,6 @@ QWidget* ConfigDialog::buildCageTab()
         if (m_liveWarpLabel)      m_liveWarpLabel->setEnabled(checked);
     });
 
-    m_quadPerspectiveWarp = new QCheckBox;
-    row(tr("Bilinear cage warp (CPU)"), m_quadPerspectiveWarp,
-        tr("Uses an edge-continuous bilinear mapping instead of the legacy TriangleWarp renderer."));
-
     m_noSelfIntersection = new QCheckBox;
     row(tr("No self-intersection"), m_noSelfIntersection,
         tr("Prevents cage control points from crossing each other during warping."));
@@ -331,6 +355,10 @@ QWidget* ConfigDialog::buildCageTab()
     m_hoverCircleRadius->setRange(0, 128);
     row(tr("Hover circle radius"), m_hoverCircleRadius,
         tr("Radius in pixels of the yellow circle shown when hovering over a cage control point. Set to 0 to hide it."));
+
+    m_hideControlPointWhileDragging = new QCheckBox;
+    row(tr("Hide control point while dragging"), m_hideControlPointWhileDragging,
+        tr("Hides the grabbed cage control point and its hover circle until the mouse button is released."));
 
     auto makeColorRow = [&](const QString& label, const QString& tip, QLineEdit*& edit, QPushButton*& btn) {
         edit = new QLineEdit; btn = new QPushButton;
@@ -587,6 +615,7 @@ void ConfigDialog::loadFromStyle()
     m_saveCageWarpCache->setChecked(s.saveCageWarpCache());
     m_crosshair->setChecked(s.crosshair());
     m_showDocksAtStartup->setChecked(s.showDocksAtStartup());
+    m_liveConfigUpdate->setChecked(s.liveConfigUpdate());
     m_cursorSize->setValue(s.cursorSize());
     m_cursorFillColor->setText(s.cursorFillColor().name());
     styleColorButton(m_cursorFillBtn, s.cursorFillColor().name());
@@ -595,12 +624,11 @@ void ConfigDialog::loadFromStyle()
     m_githubBaseUrl->setText(s.githubBaseUrl());
 
     // Cage
-    m_claudeQuads->setChecked(s.useClaudeQuads());
-    m_cageQuads->setChecked(s.useCageQuads());
+    m_quadModel->setCurrentIndex(m_quadModel->findData(int(s.quadModel())));
+    m_quadInterpolation->setCurrentIndex(m_quadInterpolation->findData(int(s.quadInterpolation())));
     m_gpu->setChecked(s.useGPU());
     m_gpuCatmullRom->setChecked(s.gpuCatmullRom());
     m_liveWarp->setChecked(s.liveWarp());
-    m_quadPerspectiveWarp->setChecked(s.quadPerspectiveWarp());
     {
         const bool gpuOn = m_gpu->isChecked() && m_gpu->isEnabled();
         m_gpuCatmullRom->setEnabled(gpuOn);
@@ -614,6 +642,7 @@ void ConfigDialog::loadFromStyle()
     m_squareCageQuads->setChecked(s.squareCageQuads());
     m_cpRadius->setValue(s.controlPointRadius());
     m_hoverCircleRadius->setValue(s.cageHoverCircleRadius());
+    m_hideControlPointWhileDragging->setChecked(s.hideCageControlPointWhileDragging());
     m_cpColor->setText(s.controlPointColor().name());
     styleColorButton(m_cpColorBtn,   s.controlPointColor().name());
     m_gridColor->setText(s.cageGridColor().name());
@@ -679,24 +708,25 @@ void ConfigDialog::applyToStyle()
     s.setSaveCageWarpCache(m_saveCageWarpCache->isChecked());
     s.setCrosshair(m_crosshair->isChecked());
     s.setShowDocksAtStartup(m_showDocksAtStartup->isChecked());
+    s.setLiveConfigUpdate(m_liveConfigUpdate->isChecked());
     s.setCursorSize(m_cursorSize->value());
     { QColor c(m_cursorFillColor->text());   if (c.isValid()) s.setCursorFillColor(c); }
     { QColor c(m_cursorBorderColor->text()); if (c.isValid()) s.setCursorBorderColor(c); }
     if (!m_githubBaseUrl->text().isEmpty()) s.setGithubBaseUrl(m_githubBaseUrl->text());
 
     // Cage
-    s.setUseClaudeQuads(m_claudeQuads->isChecked());
-    s.setUseCageQuads(m_cageQuads->isChecked());
+    s.setQuadModel(static_cast<EditorStyle::QuadModel>(m_quadModel->currentData().toInt()));
+    s.setQuadInterpolation(static_cast<EditorStyle::QuadInterpolation>(m_quadInterpolation->currentData().toInt()));
     s.setUseGPU(m_gpu->isChecked());
     s.setGpuCatmullRom(m_gpuCatmullRom->isChecked());
     s.setLiveWarp(m_liveWarp->isChecked());
-    s.setQuadPerspectiveWarp(m_quadPerspectiveWarp->isChecked());
     s.setNoSelfIntersection(m_noSelfIntersection->isChecked());
     s.setCageGridWidth(m_cageGridWidth->value());
     s.setCageGridCols(m_cageGridCols->value());
     s.setSquareCageQuads(m_squareCageQuads->isChecked());
     s.setControlPointRadius(m_cpRadius->value());
     s.setCageHoverCircleRadius(m_hoverCircleRadius->value());
+    s.setHideCageControlPointWhileDragging(m_hideControlPointWhileDragging->isChecked());
     { QColor c(m_cpColor->text());   if (c.isValid()) s.setControlPointColor(c); }
     { QColor c(m_gridColor->text()); if (c.isValid()) s.setCageGridColor(c); }
     { QColor c(m_cageColor->text()); if (c.isValid()) s.setCageWarpColor(c); }
@@ -743,7 +773,9 @@ void ConfigDialog::applyToStyle()
 
 void ConfigDialog::done(int result)
 {
+    m_liveUpdateTimer->stop();
     applyToStyle();
+    emit settingsApplied();
     QDialog::done(result);
 }
 
@@ -772,8 +804,11 @@ void ConfigDialog::onSave()
 
 void ConfigDialog::onDefault()
 {
+    const bool live = m_liveConfigUpdate->isChecked();
     EditorStyle::instance().resetToDefaults();
     loadFromStyle();
+    if (live)
+        emit settingsApplied();
 }
 
 void ConfigDialog::onLoad()
@@ -782,9 +817,14 @@ void ConfigDialog::onLoad()
     const QString path = QFileDialog::getOpenFileName(
         this, tr("Load config file"), current, tr("INI files (*.ini);;All files (*)"));
     if (path.isEmpty()) return;
+    const bool live = m_liveConfigUpdate->isChecked();
     EditorStyle::instance().load(path);
     loadFromStyle();
     updateTitle();
+    if (live || m_liveConfigUpdate->isChecked()) {
+        m_liveUpdateTimer->stop();
+        emit settingsApplied();
+    }
 }
 
 // ---------------------------------------------------------------------------

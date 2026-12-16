@@ -42,7 +42,8 @@ class ImageProcessor {
     // --------------------------  --------------------------
     void setIntermediatePath( const QString& templateFile = "" );
     bool setOutputImage( int ident );
-    bool process( const QString& filePath, bool forcedAlphaMasking=false, bool processHistory=true );
+    bool process(const QString& filePath, bool forcedAlphaMasking = false,
+                 bool processHistory = true, bool useConfigCageSettings = false);
     void printself();
    
     

@@ -15,8 +15,11 @@
 */
 
 #include "BigTiffProjectApply.h"
+#include "Config.h"
 #include "ImageLoader.h"
 #include "PolygonLayerData.h"
+#include "../undo/CageWarpCommand.h"
+#include "../util/CagePerspectiveWarp.h"
 
 #include <tiffio.h>
 
@@ -30,10 +33,12 @@
 #include <QPolygonF>
 #include <QTransform>
 #include <QVector>
+#include <QVarLengthArray>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
 
+#include <array>
 #include <vector>
 #include <cstring>
 #include <algorithm>
@@ -42,7 +47,6 @@
 #include <initializer_list>
 
 #ifdef HASLAMA
-#include "Config.h"
 #include "../util/LaMaInpainting.h"
 #endif
 
@@ -115,6 +119,8 @@ struct PasteOp {
     QVector<QPointF> cwBefore20;     // cagepoints_before in layer-local 20-µm pixels
     QVector<QPointF> cwAfter20;      // cagepoints_after  in layer-local 20-µm pixels
     int cwRows = 0, cwCols = 0;
+    EditorStyle::QuadModel cwModel = EditorStyle::QuadModel::BilinearQuads;
+    EditorStyle::QuadInterpolation cwInterpolation = EditorStyle::QuadInterpolation::Nearest;
 
     // ── PerspectiveWarp (projective homography in 20-µm pixel space) ──────
     // Forward H maps source-local (lx,ly) → warped-local (wx,wy):
@@ -150,7 +156,8 @@ struct LevelInpaintPatch {
 // ── parsing ───────────────────────────────────────────────────────────────────
 
 static QVector<PasteOp> parseOps(const QJsonObject& project,
-                                const QHash<int, PolygonLayerData::Cut>& polygonCuts)
+                                const QHash<int, PolygonLayerData::Cut>& polygonCuts,
+                                bool useConfigCageSettings)
 {
     struct LayerInfo { QImage mask; };
     QHash<int, LayerInfo> layerMasks;
@@ -229,7 +236,7 @@ static QVector<PasteOp> parseOps(const QJsonObject& project,
             // or absorb it as pre-affine into the subsequent cage/perspective.
             pendingTransforms[layerId] = cmd;
         }
-        else if (type == "CageWarp") {
+        else if (type == "CageWarp" || type == "CageWarpCommand") {
             int layerId = cmd["layerId"].toInt(-1);
             if (!cutRects.contains(layerId) || !layerMasks.contains(layerId)) continue;
 
@@ -263,6 +270,14 @@ static QVector<PasteOp> parseOps(const QJsonObject& project,
             op.cwAfter20   = after;
             op.cwRows      = rows;
             op.cwCols      = cols;
+            if (useConfigCageSettings) {
+                const auto& style = EditorStyle::instance();
+                op.cwModel = style.quadModel();
+                op.cwInterpolation = style.quadInterpolation();
+            } else if (const auto settings = CageWarpCommand::readRenderSettings(cmd)) {
+                op.cwModel = settings->model;
+                op.cwInterpolation = settings->interpolation;
+            }
             op.dstBBox20   = QRectF(op.cwTopLeft20, QSizeF(afterBounds.right(), afterBounds.bottom()));
 
             // Absorb a preceding TransformLayer as pre-affine (source→mirror→affine→cage chain)
@@ -360,58 +375,6 @@ static QVector<PasteOp> parseOps(const QJsonObject& project,
     return ops;
 }
 
-// ── cage warp geometry helpers ────────────────────────────────────────────────
-
-// Cross product of (b-a) × (p-a). Positive = CCW, negative = CW.
-static inline double cwCross(const QPointF& a, const QPointF& b, const QPointF& p)
-{
-    return (b.x()-a.x())*(p.y()-a.y()) - (b.y()-a.y())*(p.x()-a.x());
-}
-
-static bool cwPointInTri(const QPointF& p,
-                          const QPointF& a, const QPointF& b, const QPointF& c)
-{
-    double d1 = cwCross(a, b, p);
-    double d2 = cwCross(b, c, p);
-    double d3 = cwCross(c, a, p);
-    bool neg = (d1<0)||(d2<0)||(d3<0);
-    bool pos = (d1>0)||(d2>0)||(d3>0);
-    return !(neg && pos);
-}
-
-// Check whether p is inside the quad (TL, TR, BR, BL order).
-static bool cwPointInQuad(const QPointF& p, const QPointF q[4])
-{
-    return cwPointInTri(p, q[0], q[1], q[2]) ||
-           cwPointInTri(p, q[0], q[2], q[3]);
-}
-
-// Newton–Raphson bilinear inversion: given p in dst quad, map to src quad.
-// Returns the mapped source point. Same algorithm as GeometryUtils::barycentric for quads.
-static QPointF cwBilinearInverse(const QPointF& p,
-                                  const QPointF dst[4], const QPointF src[4])
-{
-    QPointF Q(0, 0);  // initial guess (parametric coords in [-1,1]×[-1,1])
-    QPointF v0 = dst[0]+dst[1]+dst[2]+dst[3];
-    QPointF v1 = -dst[0]+dst[1]+dst[2]-dst[3];
-    QPointF v2 = -dst[0]-dst[1]+dst[2]+dst[3];
-    QPointF v3 = dst[0]-dst[1]+dst[2]-dst[3];
-    for (int iter = 0; iter < 10; ++iter) {
-        QPointF rhs = 4.0*p - v0 - Q.x()*v1 - Q.y()*v2 - Q.x()*Q.y()*v3;
-        if (rhs.x()*rhs.x() + rhs.y()*rhs.y() <= 1e-10) break;
-        QPointF A0 = v1 + v3*Q.y();
-        QPointF A1 = v2 + v3*Q.x();
-        double det = A0.x()*A1.y() - A1.x()*A0.y();
-        if (std::abs(det) < 1e-12) break;
-        Q += QPointF((A1.y()*rhs.x() - A1.x()*rhs.y()) / det,
-                     (A0.x()*rhs.y() - A0.y()*rhs.x()) / det);
-    }
-    // Bilinear interpolation using parametric coords Q ∈ [-1,1]²
-    double w[4] = { (1-Q.x())*(1-Q.y()), (1+Q.x())*(1-Q.y()),
-                    (1+Q.x())*(1+Q.y()), (1-Q.x())*(1+Q.y()) };
-    return 0.25 * (w[0]*src[0] + w[1]*src[1] + w[2]*src[2] + w[3]*src[3]);
-}
-
 // ── mask and inverse-map helpers ──────────────────────────────────────────────
 
 static inline int toMaskCoord(double offset, double levelSize, int maskSize)
@@ -450,10 +413,7 @@ struct LevelOp {
     // ── CageWarp (isCageWarp==true) ───────────────────────────────────────
     bool    isCageWarp = false;
     QPointF cwTopL;                  // topLeft_after in level-k pixels
-    QVector<QPointF> cwBeforeL;      // before grid points in level-k pixels (layer-local)
-    QVector<QPointF> cwAfterL;       // after  grid points in level-k pixels (warped-local)
-    QVector<QRectF>  cwCellBBoxL;    // precomputed bbox per cell (row-major, (rows-1)*(cols-1))
-    int cwRows = 0, cwCols = 0;
+    std::vector<CagePerspectiveWarp::Patch> cwPatches;
 
     // ── pre-affine for CageWarp (cwHasPreAffine==true) ────────────────────
     // After cage inverse gives (lx,ly) in affine-display local space, apply:
@@ -494,28 +454,14 @@ static bool sourcePixelFor(const LevelOp& lo, const PasteOp& op,
         lx = (lo.ip11 * wx + lo.ip21 * wy + lo.ip31) / w;
         ly = (lo.ip12 * wx + lo.ip22 * wy + lo.ip32) / w;
     } else {
-        // CageWarp: find containing cell via bbox pre-filter + pointInQuad,
-        // then bilinear inverse to map warped-local → source-local.
         const QPointF wp(gx - lo.cwTopL.x(), gy - lo.cwTopL.y());
-        const int rows = lo.cwRows, cols = lo.cwCols;
-        bool found = false;
-        for (int row = 0; row + 1 < rows && !found; ++row) {
-            for (int col = 0; col + 1 < cols && !found; ++col) {
-                const QRectF& bb = lo.cwCellBBoxL[(cols-1)*row + col];
-                if (!bb.contains(wp)) continue;
-                int i0 = row * cols + col;
-                const QPointF* a = lo.cwAfterL.constData();
-                QPointF dq[4] = { a[i0], a[i0+1], a[i0+cols+1], a[i0+cols] };
-                if (!cwPointInQuad(wp, dq)) continue;
-                const QPointF* b = lo.cwBeforeL.constData();
-                QPointF sq[4] = { b[i0], b[i0+1], b[i0+cols+1], b[i0+cols] };
-                QPointF sp = cwBilinearInverse(wp, dq, sq);
-                lx = sp.x();
-                ly = sp.y();
-                found = true;
-            }
-        }
-        if (!found) return false;
+        const auto patch = std::find_if(lo.cwPatches.begin(), lo.cwPatches.end(),
+            [&wp](const auto& candidate) { return CagePerspectiveWarp::contains(candidate, wp); });
+        if (patch == lo.cwPatches.end())
+            return false;
+        const QPointF source = CagePerspectiveWarp::mapToSource(*patch, wp);
+        lx = source.x();
+        ly = source.y();
 
         // Apply pre-affine inverse: maps affine-display-local → original-image-local
         // (source → mirror → affine → cage: here we undo the affine step)
@@ -529,7 +475,7 @@ static bool sourcePixelFor(const LevelOp& lo, const PasteOp& op,
 
     // Bounds check in local space (must be within source rect dimensions)
     double lwL = lo.srcL.width(), lhL = lo.srcL.height();
-    if (lx < 0 || ly < 0 || lx >= lwL || ly >= lhL) return false;
+    if (!(lx >= 0 && ly >= 0 && lx < lwL && ly < lhL)) return false;
 
     // Apply inverse mirror (flip is self-inverse)
     if (lo.mirrorPlane == 1)       ly = lhL - 1.0 - ly;  // vertical flip
@@ -703,6 +649,54 @@ static QVector<InpaintPatch> parseInpaintPatches(
     return patches;
 }
 
+// Keep the binary mask boundary and interpolate only pixels inside the cut.
+template<class ReadPixel>
+static void samplePastePixel(uint8_t* destination, uint16_t spp, double x, double y,
+                             const LevelOp& level, const PasteOp& op, ReadPixel readPixel)
+{
+    const int x0 = int(x), y0 = int(y);
+    if (!level.isCageWarp || op.cwInterpolation == EditorStyle::QuadInterpolation::Nearest) {
+        readPixel(x0, y0, destination);
+        return;
+    }
+
+    const bool bicubic = op.cwInterpolation == EditorStyle::QuadInterpolation::MitchellNetravali;
+    const double dx = x - x0, dy = y - y0;
+    const auto weightsX = bicubic ? CagePerspectiveWarp::mitchellWeights(dx)
+                                  : std::array<qreal, 4>{1 - dx, dx, 0, 0};
+    const auto weightsY = bicubic ? CagePerspectiveWarp::mitchellWeights(dy)
+                                  : std::array<qreal, 4>{1 - dy, dy, 0, 0};
+    const int taps = bicubic ? 4 : 2;
+    const int first = bicubic ? -1 : 0;
+    QVarLengthArray<double, 4> channels(spp);
+    std::fill(channels.begin(), channels.end(), 0.0);
+    QVarLengthArray<uint8_t, 4> pixel(spp);
+    double totalWeight = 0;
+    for (int j = 0; j < taps; ++j) {
+        const int py = qBound(level.srcL.top(), y0 + first + j, level.srcL.bottom());
+        const int my = toMaskCoord(py - level.srcL.y(), level.srcL.height(), op.mask.height());
+        for (int i = 0; i < taps; ++i) {
+            const qreal weight = weightsX[i] * weightsY[j];
+            if (weight == 0)
+                continue;
+            const int px = qBound(level.srcL.left(), x0 + first + i, level.srcL.right());
+            const int mx = toMaskCoord(px - level.srcL.x(), level.srcL.width(), op.mask.width());
+            std::fill(pixel.begin(), pixel.end(), 0);
+            if (!isMasked(op.mask, mx, my) || !readPixel(px, py, pixel.data()))
+                continue;
+            for (int c = 0; c < spp; ++c)
+                channels[c] += weight * pixel[c];
+            totalWeight += weight;
+        }
+    }
+    if (totalWeight > 1e-8) {
+        for (int c = 0; c < spp; ++c)
+            destination[c] = uint8_t(qBound(0, qRound(channels[c] / totalWeight), 255));
+    } else {
+        readPixel(x0, y0, destination);
+    }
+}
+
 // ── source-tile cache ─────────────────────────────────────────────────────────
 
 struct SrcCache {
@@ -792,19 +786,18 @@ static bool processTiledLevel(
                             if (!sourcePixelFor(lo, op, (double)gx, (double)gy,
                                                 srcGxD, srcGyD)) continue;
 
-                            int iSrcGx = (int)srcGxD, iSrcGy = (int)srcGyD;
-                            if (iSrcGx < 0 || iSrcGy < 0 ||
-                                iSrcGx >= (int)lvl.w || iSrcGy >= (int)lvl.h) continue;
-
-                            uint32_t stx = ((uint32_t)iSrcGx / outTW) * outTW;
-                            uint32_t sty = ((uint32_t)iSrcGy / outTH) * outTH;
-                            ttile_t srcIdx = TIFFComputeTile(in2, stx, sty, 0, 0);
-                            const uint8_t* srcTile = srcCache.fetch(in2, srcIdx, tileBytes);
-
-                            size_t sox = (uint32_t)iSrcGx - stx;
-                            size_t soy = (uint32_t)iSrcGy - sty;
-                            std::memcpy(&tileBuf[off],
-                                        srcTile + (soy * outTW + sox) * spp, spp);
+                            samplePastePixel(&tileBuf[off], spp, srcGxD, srcGyD, lo, op,
+                                 [&](int x, int y, uint8_t* pixel) {
+                                if (x < 0 || y < 0 || x >= int(lvl.w) || y >= int(lvl.h))
+                                    return false;
+                                const uint32_t stx = uint32_t(x) / outTW * outTW;
+                                const uint32_t sty = uint32_t(y) / outTH * outTH;
+                                const ttile_t idx = TIFFComputeTile(in2, stx, sty, 0, 0);
+                                const auto* tile = srcCache.fetch(in2, idx, tileBytes);
+                                const size_t offset = (size_t(y - sty) * outTW + (x - stx)) * spp;
+                                std::memcpy(pixel, tile + offset, spp);
+                                return true;
+                            });
                         }
 
                         // Phase 3: apply inpainting patches
@@ -905,19 +898,17 @@ static bool processStrippedLevel(
                         if (!sourcePixelFor(lo, op, (double)gx, (double)gy,
                                             srcGxD, srcGyD)) continue;
 
-                        int iSrcGx = (int)srcGxD, iSrcGy = (int)srcGyD;
-                        if (iSrcGx < 0 || iSrcGy < 0 ||
-                            iSrcGx >= (int)lvl.w || iSrcGy >= (int)lvl.h) continue;
-
-                        uint32_t srcAbgr = raster[(size_t)iSrcGy * lvl.w + iSrcGx];
-                        if (spp == 1) {
-                            outBuf[off] = TIFFGetR(srcAbgr);
-                        } else {
-                            outBuf[off]   = TIFFGetR(srcAbgr);
-                            outBuf[off+1] = TIFFGetG(srcAbgr);
-                            if (spp >= 3) outBuf[off+2] = TIFFGetB(srcAbgr);
-                            if (spp == 4) outBuf[off+3] = TIFFGetA(srcAbgr);
-                        }
+                        samplePastePixel(&outBuf[off], spp, srcGxD, srcGyD, lo, op,
+                             [&](int x, int y, uint8_t* pixel) {
+                            if (x < 0 || y < 0 || x >= int(lvl.w) || y >= int(lvl.h))
+                                return false;
+                            const uint32_t abgr = raster[size_t(y) * lvl.w + x];
+                            pixel[0] = TIFFGetR(abgr);
+                            if (spp >= 2) pixel[1] = TIFFGetG(abgr);
+                            if (spp >= 3) pixel[2] = TIFFGetB(abgr);
+                            if (spp == 4) pixel[3] = TIFFGetA(abgr);
+                            return true;
+                        });
                     }
 
                     // Phase 3: apply inpainting patches
@@ -960,7 +951,8 @@ bool bigTiffApplyProject(
     const QJsonObject& project,
     int scaleFactor,
     std::function<bool(int)> progress,
-    QString* errorOut)
+    QString* errorOut,
+    bool useConfigCageSettings)
 {
     auto fail = [&](const QString& msg) -> bool {
         if (errorOut) *errorOut = msg;
@@ -987,7 +979,7 @@ bool bigTiffApplyProject(
         if (!PolygonLayerData::rebuild(project, loader.getImage(), polygonCuts, invalidId))
             return fail(QString("Could not rebuild polygon layer %1 from the project history.").arg(invalidId));
     }
-    QVector<PasteOp> ops = parseOps(project, polygonCuts);
+    QVector<PasteOp> ops = parseOps(project, polygonCuts, useConfigCageSettings);
     polygonCuts.clear();
 
     TIFFSetWarningHandler(nullptr);
@@ -1125,30 +1117,18 @@ bool bigTiffApplyProject(
                     op.dstBBox20.height() * coordScale);
                 lo.cwTopL = QPointF(op.cwTopLeft20.x() * coordScale,
                                     op.cwTopLeft20.y() * coordScale);
-                lo.cwRows = op.cwRows;
-                lo.cwCols = op.cwCols;
-
-                lo.cwBeforeL.resize(op.cwBefore20.size());
-                for (int i = 0; i < op.cwBefore20.size(); ++i)
-                    lo.cwBeforeL[i] = op.cwBefore20[i] * coordScale;
-
-                lo.cwAfterL.resize(op.cwAfter20.size());
-                for (int i = 0; i < op.cwAfter20.size(); ++i)
-                    lo.cwAfterL[i] = op.cwAfter20[i] * coordScale;
-
-                // Precompute per-cell bounding boxes for fast rejection
-                const int nCells = (lo.cwRows - 1) * (lo.cwCols - 1);
-                lo.cwCellBBoxL.resize(nCells);
-                for (int row = 0; row + 1 < lo.cwRows; ++row) {
-                    for (int col = 0; col + 1 < lo.cwCols; ++col) {
-                        const QPointF* q = lo.cwAfterL.constData();
-                        int i0 = row * lo.cwCols + col;
-                        int i1 = i0+1, i2 = i0+lo.cwCols, i3 = i0+lo.cwCols+1;
-                        double xMin = std::min({q[i0].x(), q[i1].x(), q[i2].x(), q[i3].x()});
-                        double xMax = std::max({q[i0].x(), q[i1].x(), q[i2].x(), q[i3].x()});
-                        double yMin = std::min({q[i0].y(), q[i1].y(), q[i2].y(), q[i3].y()});
-                        double yMax = std::max({q[i0].y(), q[i1].y(), q[i2].y(), q[i3].y()});
-                        lo.cwCellBBoxL[(lo.cwCols - 1) * row + col] = QRectF(xMin, yMin, xMax - xMin, yMax - yMin);
+                const int cols = op.cwCols;
+                for (int row = 0; row + 1 < op.cwRows; ++row) {
+                    for (int col = 0; col + 1 < cols; ++col) {
+                        const int i = row * cols + col;
+                        const auto& src = op.cwBefore20;
+                        const auto& dst = op.cwAfter20;
+                        CagePerspectiveWarp::addCell(
+                            {dst[i] * coordScale, dst[i+1] * coordScale,
+                             dst[i+cols+1] * coordScale, dst[i+cols] * coordScale},
+                            {src[i] * coordScale, src[i+1] * coordScale,
+                             src[i+cols+1] * coordScale, src[i+cols] * coordScale},
+                            op.cwModel, lo.cwPatches);
                     }
                 }
 
