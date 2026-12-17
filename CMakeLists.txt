@@ -6,6 +6,35 @@ else()
     project(ImageEditor VERSION 1.0.2 LANGUAGES CXX)
 endif()
 
+include(GNUInstallDirs)
+option(BUILD_MACOS_BUNDLE "Build macOS .app bundle for distribution (requires icons/AppIcon.icns)" OFF)
+
+set(INSTITUTE "" CACHE STRING "Default configuration profile (MNI or INM)")
+set_property(CACHE INSTITUTE PROPERTY STRINGS "" MNI INM)
+string(TOLOWER "${INSTITUTE}" _institute)
+if(NOT _institute STREQUAL "")
+    if(NOT _institute MATCHES "^(mni|inm)$")
+        message(FATAL_ERROR "INSTITUTE must be MNI, INM, or empty")
+    endif()
+    set(_institute_config_name "config-${_institute}.ini")
+    set(_institute_config "${CMAKE_CURRENT_SOURCE_DIR}/config/${_institute_config_name}")
+    message(STATUS "ImageEditor institute profile: ${_institute_config}")
+    set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        IMAGEEDITOR_INSTITUTE_CONFIG="${_institute_config_name}")
+    if(NOT (APPLE AND BUILD_MACOS_BUNDLE))
+        set(_institute_install_dir "${CMAKE_INSTALL_SYSCONFDIR}/ImageEditor")
+        cmake_path(ABSOLUTE_PATH _institute_install_dir BASE_DIRECTORY "${CMAKE_INSTALL_PREFIX}"
+            NORMALIZE OUTPUT_VARIABLE _institute_install_absolute)
+        file(RELATIVE_PATH _institute_install_relative
+            "${CMAKE_INSTALL_FULL_BINDIR}" "${_institute_install_absolute}")
+        set_property(SOURCE main.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+            IMAGEEDITOR_INSTITUTE_INSTALL_DIR="${_institute_install_relative}"
+            IMAGEEDITOR_INSTITUTE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/config")
+    endif()
+else()
+    message(STATUS "ImageEditor institute profile: none")
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
@@ -93,7 +122,6 @@ add_custom_command(
 add_custom_target(GenerateBuildNumber DEPENDS "${_build_number_h}")
 option(WITH_TIFF "Enable BigTIFF support via libtiff" ON)
 option(WITH_HDF5 "Enable HDF5 support" ON)
-option(BUILD_MACOS_BUNDLE "Build macOS .app bundle for distribution (requires icons/AppIcon.icns)" OFF)
 
 # libtiff find (optional — needed for BigTIFF support)
 if(WITH_TIFF)
@@ -333,6 +361,11 @@ if(APPLE AND BUILD_MACOS_BUNDLE)
     endif()
 endif()
 
+if(APPLE AND BUILD_MACOS_BUNDLE AND _institute_config AND EXISTS "${_institute_config}")
+    target_sources(${PROJECT_NAME} PRIVATE "${_institute_config}")
+    set_source_files_properties("${_institute_config}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/config")
+endif()
+
 target_link_libraries(${PROJECT_NAME} PRIVATE Qt6::Core Qt6::Gui Qt6::Widgets Qt6::OpenGL Qt6::OpenGLWidgets Qt6::Svg Qt6::Network Qt6::Concurrent)
 if(APPLE)
     # Metal Performance Shaders (GPU-accelerated transforms) + Accelerate (vImage SIMD)
@@ -428,12 +461,14 @@ endif()
 # ============================================================
 # Install rules
 # ============================================================
-include(GNUInstallDirs)
-
 install(TARGETS ${PROJECT_NAME}
     BUNDLE  DESTINATION .
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+
+if(_institute_config AND NOT (APPLE AND BUILD_MACOS_BUNDLE))
+    install(FILES "${_institute_config}" DESTINATION "${_institute_install_dir}" OPTIONAL)
+endif()
 
 # ============================================================
 # CPack — Debian .deb package (Linux only)

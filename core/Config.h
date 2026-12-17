@@ -80,41 +80,50 @@
       return inst;
     }
     
+    void setDefaultConfigPath(const QString& path) { m_defaultConfigPath = path; }
+
     void load( const QString &path ) {
       m_path = path;
-      QSettings settings(path, QSettings::IniFormat);
-      m_version = settings.value("Main/version","public").toString();
-      m_windowSize = settings.value("Main/windowSize","default").toString();
-      m_loggingIsEnabled = settings.value("Main/enableLogging", false).toBool();
+      const QSettings settings(path, QSettings::IniFormat);
+      const QSettings defaults(m_defaultConfigPath, QSettings::IniFormat);
+      const auto value = [&](const char* key, const QVariant& fallback = {}) {
+        if (settings.contains(key))
+          return settings.value(key);
+        return defaults.value(key, fallback);
+      };
+      m_version = value("Main/version","public").toString();
+      m_windowSize = value("Main/windowSize","default").toString();
+      m_loggingIsEnabled = value("Main/enableLogging", false).toBool();
       applyLoggingRules();
-      m_hasPerspective = settings.value("Main/perspective", true).toBool();
-      m_binaryMasking = settings.value("Main/binaryMasking", true).toBool();
-      m_compactPolygonLayers = settings.value("Main/compactPolygonLayers", true).toBool();
-      m_saveCageWarpCache = settings.value("Main/saveCageWarpCache", false).toBool();
-      m_crosshair = settings.value("Main/crosshair", true).toBool();
-      m_showDocksAtStartup = settings.value("Main/showDocksAtStartup", false).toBool();
-      m_liveConfigUpdate    = settings.value("Main/liveConfigUpdate", false).toBool();
-      m_showOverviewMap    = settings.value("Main/showOverviewMap",    false).toBool();
-      m_showHistogram      = settings.value("Main/showHistogram",      true).toBool();
-      m_pixelScale = settings.value("Main/pixelScale", 20.0).toDouble();
+      m_binaryMasking = value("Main/binaryMasking", true).toBool();
+      m_compactPolygonLayers = value("Main/compactPolygonLayers", true).toBool();
+      m_saveCageWarpCache = value("Main/saveCageWarpCache", false).toBool();
+      m_crosshair = value("Main/crosshair", true).toBool();
+      m_showDocksAtStartup = value("Main/showDocksAtStartup", false).toBool();
+      m_liveConfigUpdate    = value("Main/liveConfigUpdate", false).toBool();
+      m_showOverviewMap    = value("Main/showOverviewMap",    true).toBool();
+      m_showHistogram      = value("Main/showHistogram",      true).toBool();
+      m_pixelScale = value("Main/pixelScale", 20.0).toDouble();
       
       // cursor stuff
-      m_cursorSize = settings.value("Main/cursorSize",0).toInt();
-      QString cursorFillColor = settings.value("Main/cursorFillColor", "black").toString();
+      m_cursorSize = value("Main/cursorSize",0).toInt();
+      QString cursorFillColor = value("Main/cursorFillColor", "black").toString();
       if ( QColor::isValidColorName(cursorFillColor) ) {
         m_cursorFillColor = QColor::fromString(cursorFillColor);
       }
-      QString cursorBorderColor = settings.value("Main/cursorBorderColor", "white").toString();
+      QString cursorBorderColor = value("Main/cursorBorderColor", "white").toString();
       if ( QColor::isValidColorName(cursorBorderColor) ) {
         m_cursorBorderColor = QColor::fromString(cursorBorderColor);
       }
       
       // Both legacy quad algorithms were bilinear. The newer CPU path also
       // used linear pixel sampling and took precedence over the old switches.
-      const bool legacyBilinear = settings.value("Cage/quadPerspectiveWarp", true).toBool();
-      const bool legacyQuads = settings.value("Cage/quads", true).toBool();
+      const auto& modelSettings = settings.contains("Cage/quadModel") ||
+          settings.contains("Cage/quadPerspectiveWarp") || settings.contains("Cage/quads") ? settings : defaults;
+      const bool legacyBilinear = modelSettings.value("Cage/quadPerspectiveWarp", true).toBool();
+      const bool legacyQuads = modelSettings.value("Cage/quads", true).toBool();
       m_quadModel = legacyBilinear || legacyQuads ? QuadModel::BilinearQuads : QuadModel::Triangles;
-      const QString model = settings.value("Cage/quadModel").toString().trimmed();
+      const QString model = modelSettings.value("Cage/quadModel").toString().trimmed();
       if (model.compare("homographicQuads", Qt::CaseInsensitive) == 0) {
         m_quadModel = QuadModel::HomographicQuads;
       } else if (model.compare("bilinearQuads", Qt::CaseInsensitive) == 0) {
@@ -122,92 +131,95 @@
       } else if (model.compare("triangles", Qt::CaseInsensitive) == 0) {
         m_quadModel = QuadModel::Triangles;
       }
-      m_quadInterpolation = legacyBilinear ? QuadInterpolation::Linear : QuadInterpolation::Nearest;
-      const QString filter = settings.value("Cage/quadInterpolation").toString().trimmed();
-      m_quadInterpolation = CagePerspectiveWarp::interpolationFromName(filter).value_or(m_quadInterpolation);
-      m_usegpu = settings.value("Cage/gpu", false).toBool();
-      m_gpuCatmullRom = settings.value("Cage/gpuCatmullRom", true).toBool();
+      const auto& filterSettings = settings.contains("Cage/quadInterpolation") ||
+          settings.contains("Cage/quadPerspectiveWarp") ? settings : defaults;
+      const auto legacyFilter = filterSettings.value("Cage/quadPerspectiveWarp", true).toBool()
+          ? QuadInterpolation::Linear : QuadInterpolation::Nearest;
+      const QString filter = filterSettings.value("Cage/quadInterpolation").toString().trimmed();
+      m_quadInterpolation = CagePerspectiveWarp::interpolationFromName(filter).value_or(legacyFilter);
+      m_usegpu = value("Cage/gpu", false).toBool();
+      m_gpuCatmullRom = value("Cage/gpuCatmullRom", true).toBool();
       // Live warp during drag (GPU only, experimental)
-      m_liveWarp = settings.value("Cage/liveWarp", false).toBool();
+      m_liveWarp = value("Cage/liveWarp", false).toBool();
       // Prevent self-intersection of cage quad edges
-      m_noSelfIntersection = settings.value("Cage/noSelfIntersection", true).toBool();
-      m_cageGridCols   = settings.value("Cage/gridCols",    3).toInt();
-      m_squareCageQuads = settings.value("Cage/squareQuads", false).toBool();
+      m_noSelfIntersection = value("Cage/noSelfIntersection", true).toBool();
+      m_cageGridCols   = value("Cage/gridCols",    3).toInt();
+      m_squareCageQuads = value("Cage/squareQuads", false).toBool();
       // Cage control point radius
-      m_controlPointRadius = settings.value("Cage/controlPointRadius", 4).toInt();
-      setCageHoverCircleRadius(settings.value("Cage/hoverCircleRadius", 16).toInt());
-      m_hideCageControlPointWhileDragging = settings.value("Cage/hideControlPointWhileDragging", false).toBool();
+      m_controlPointRadius = value("Cage/controlPointRadius", 4).toInt();
+      setCageHoverCircleRadius(value("Cage/hoverCircleRadius", 16).toInt());
+      m_hideCageControlPointWhileDragging = value("Cage/hideControlPointWhileDragging", false).toBool();
       // Cage control point color
-      QString controlPointColor = settings.value("Cage/controlPointColor", "red").toString();
+      QString controlPointColor = value("Cage/controlPointColor", "red").toString();
       if ( QColor::isValidColorName(controlPointColor) ) {
         m_controlPointColor = QColor::fromString(controlPointColor);
       }
       // Cage grid color
-      QString cageGridColor = settings.value("Cage/gridColor", "green").toString();
+      QString cageGridColor = value("Cage/gridColor", "green").toString();
       if ( QColor::isValidColorName(cageGridColor) ) {
         m_gridColor = QColor::fromString(cageGridColor);
       }
       // Cage color
-      QString cageWarpColor = settings.value("Cage/color", "green").toString();
+      QString cageWarpColor = value("Cage/color", "green").toString();
       if ( QColor::isValidColorName(cageWarpColor) ) {
         m_cageWarpColor = QColor::fromString(cageWarpColor);
       }
       
       // Scale 
-      QString handleColor = settings.value("Scale/handleColor", "cyan").toString();
+      QString handleColor = value("Scale/handleColor", "cyan").toString();
       if ( QColor::isValidColorName(handleColor) ) {
         m_handleColor = QColor::fromString(handleColor);
       }
-      m_handleSize = settings.value("Scale/handleSize", 10).toInt();
+      m_handleSize = value("Scale/handleSize", 10).toInt();
       
       // Lasso color
-      QString rawColor = settings.value("Lasso/color", "yellow").toString();
+      QString rawColor = value("Lasso/color", "yellow").toString();
       if ( QColor::isValidColorName(rawColor) ) {
         m_lassoColor = QColor::fromString(rawColor);
       }
       // Lasso width
-      int rawWidth = settings.value("Lasso/width", 2).toInt();
+      int rawWidth = value("Lasso/width", 2).toInt();
       if ( rawWidth >= 0 ) {
         m_lassoWidth = rawWidth;
       }
       
       // Polygon width (control size double of this value)
-      int polygonWidth = settings.value("Polygon/width", 2).toInt();
+      int polygonWidth = value("Polygon/width", 2).toInt();
       if ( polygonWidth >= 0 ) {
         m_polygonWidth = polygonWidth;
       }
-      int polygonHandleSize = settings.value("Polygon/handleSize", 10).toInt();
+      int polygonHandleSize = value("Polygon/handleSize", 10).toInt();
       if ( polygonHandleSize >= 0 ) {
         m_polygonHandleSize = polygonHandleSize;
       }
-      { QColor c(settings.value("Polygon/handleColor", "#ff0000").toString());
+      { QColor c(value("Polygon/handleColor", "#ff0000").toString());
         if ( c.isValid() ) m_polygonHandleColor = c; }
       
       // github:// shorthand base URL
-      m_githubBaseUrl = settings.value("Network/githubBaseUrl",
+      m_githubBaseUrl = value("Network/githubBaseUrl",
           "https://raw.githubusercontent.com/hmohlberg/ImageEditor/main/samples").toString();
       // Models
-      m_lamaModelPath = settings.value("Models/lamaModelPath", QString()).toString();
+      m_lamaModelPath = value("Models/lamaModelPath", QString()).toString();
       // ImageHeader display adjustments
-      m_brightness = settings.value("ImageHeader/brightness", 0).toInt();
-      m_contrast   = settings.value("ImageHeader/contrast",   0).toInt();
+      m_brightness = value("ImageHeader/brightness", 0).toInt();
+      m_contrast   = value("ImageHeader/contrast",   0).toInt();
       // ImageLayer allowIntegerMoveOnly
-      m_allowIntegerMoveOnly = settings.value("ImageLayer/integerMoveOnly", true).toBool();
+      m_allowIntegerMoveOnly = value("ImageLayer/integerMoveOnly", true).toBool();
       // ImageLayer overlay opacity
-      m_layerOverlayOpacity = settings.value("ImageLayer/overlayOpacity", 0.0).toDouble();
+      m_layerOverlayOpacity = value("ImageLayer/overlayOpacity", 0.0).toDouble();
       // ImageLayer rotation angle
-      m_rotationSingleStep = settings.value("ImageLayer/rotationSingleStep", 1.0).toDouble();
+      m_rotationSingleStep = value("ImageLayer/rotationSingleStep", 1.0).toDouble();
       // ImageLayer handle radius
-      m_handleRadius = settings.value("ImageLayer/handleRadius", 4.0).toDouble();
-      // ImageLayer transformationMode
-      QString transformMode = settings.value("ImageLayer/transformationMode", "smooth").toString().trimmed().toLower();
-      if ( transformMode == "fast" || transformMode == "fasttransformation" ) {
-        m_transformationMode = Qt::FastTransformation;
-      } else if ( transformMode == "smooth" || transformMode == "smoothtransformation" ) {
-        m_transformationMode = Qt::SmoothTransformation;
-      }
+      m_handleRadius = value("ImageLayer/handleRadius", 4.0).toDouble();
+      // ImageLayer shading, with the old transformationMode key as a fallback.
+      const auto& shadingSettings = settings.contains("ImageLayer/shading") ||
+          settings.contains("ImageLayer/transformationMode") ? settings : defaults;
+      const QString shading = shadingSettings.value("ImageLayer/shading",
+          shadingSettings.value("ImageLayer/transformationMode", "smooth")).toString().trimmed().toLower();
+      m_transformationMode = (shading == "flat" || shading == "fast" || shading == "fasttransformation")
+          ? Qt::FastTransformation : Qt::SmoothTransformation;
       // ImageLayer interpolationMode
-      QString interpolationMode = settings.value("ImageLayer/interpolationMode", "linear").toString().trimmed().toLower();
+      QString interpolationMode = value("ImageLayer/interpolationMode", "linear").toString().trimmed().toLower();
       if ( interpolationMode == "nearest" ) {
         m_interpolationMode = InterpolationMode::Nearest;
       } else if ( interpolationMode == "bicubic" ) {
@@ -216,7 +228,7 @@
         m_interpolationMode = InterpolationMode::Linear;
       }
 
-      loadComments(path);
+      loadComments(activeConfigPath());
     }
     
     QColor getHandleColor() const { return m_handleColor; }
@@ -257,7 +269,6 @@
     bool noSelfIntersection() const { return m_noSelfIntersection; }
     int  cageGridCols() const { return m_cageGridCols; }
     bool squareCageQuads() const { return m_squareCageQuads; }
-    bool hasPerspective() const { return m_hasPerspective; }
     bool binaryMasking() const { return m_binaryMasking; }
     bool compactPolygonLayers() const { return m_compactPolygonLayers; }
     bool saveCageWarpCache() const { return m_saveCageWarpCache; }
@@ -267,6 +278,7 @@
     Qt::TransformationMode transformationMode() const { return m_transformationMode; }
     InterpolationMode interpolationMode() const { return m_interpolationMode; }
     QString path() const { return m_path; }
+    QString activeConfigPath() const { return m_path.isEmpty() ? m_defaultConfigPath : m_path; }
     QString githubBaseUrl() const { return m_githubBaseUrl; }
     QString lamaModelPath() const { return m_lamaModelPath; }
 
@@ -276,7 +288,6 @@
     void setLoggingEnabled(bool v) { m_loggingIsEnabled = v; applyLoggingRules(); }
     void setConsoleDebugEnabled(bool v) { m_consoleDebugEnabled = v; applyLoggingRules(); }
     void setWindowSize(const QString& v) { m_windowSize = v; }
-    void setHasPerspective(bool v) { m_hasPerspective = v; }
     void setBinaryMasking(bool v) { m_binaryMasking = v; }
     void setCompactPolygonLayers(bool v) { m_compactPolygonLayers = v; }
     void setSaveCageWarpCache(bool v) { m_saveCageWarpCache = v; }
@@ -353,14 +364,14 @@
       m_cageGridCols    = 3;
       m_squareCageQuads = false;
       m_allowIntegerMoveOnly = true;
-      m_hasPerspective    = true;
       m_binaryMasking     = true;
       m_compactPolygonLayers = true;
       m_saveCageWarpCache = false;
       m_crosshair         = true;
       m_showDocksAtStartup = false;
       m_liveConfigUpdate    = false;
-      m_showOverviewMap    = false;
+      m_showOverviewMap    = true;
+      m_showHistogram      = true;
       m_windowSize        = "default";
       m_version           = "public";
       m_githubBaseUrl     = "https://raw.githubusercontent.com/hmohlberg/ImageEditor/main/samples";
@@ -413,8 +424,6 @@
           "Initial window size at startup: default, maximum, fullscreen, or predefined mni layout.");
       val("enableLogging",     b(m_loggingIsEnabled),
           "Enables debug logging output to the console.");
-      val("perspective",       b(m_hasPerspective),
-          "Enables perspective transformation mode for image layers.");
       val("binaryMasking",     b(m_binaryMasking),
           "Restricts mask values to 0 or 1 (binary on/off) instead of continuous values.");
       val("compactPolygonLayers", b(m_compactPolygonLayers),
@@ -424,13 +433,13 @@
       val("crosshair",         b(m_crosshair),
           "Shows a crosshair overlay at the cursor position in the image view.");
       val("showDocksAtStartup", b(m_showDocksAtStartup),
-          "Show all dock panels automatically when the application starts.");
+          "Open the configured dock panels when the application starts.");
       val("liveConfigUpdate", b(m_liveConfigUpdate),
           "Applies settings as they are edited in the Configuration dialog.");
       val("showOverviewMap",   b(m_showOverviewMap),
-          "Show a minimap thumbnail above the layer list in the dock, with a red rectangle indicating the currently visible area.");
+          "Include the Overview dock when opening the docks.");
       val("showHistogram",     b(m_showHistogram),
-          "Show the color correction dock (histogram + brightness/contrast sliders) in the dock panel.");
+          "Include the Color Correction dock when opening the docks.");
       val("pixelScale",        d(m_pixelScale),
           "Scale factor applied when exporting pixel-accurate overlays (e.g. mask images).");
       val("cursorSize",        n(m_cursorSize),
@@ -503,9 +512,9 @@
           "Angle increment per step when rotating a layer with the rotation handle, in degrees.");
       val("handleRadius",       d(m_handleRadius),
           "Radius of the rotation and scale transform handles in pixels.");
-      val("transformationMode",
-          (m_transformationMode == Qt::FastTransformation) ? QStringLiteral("fast") : QStringLiteral("smooth"),
-          "Rendering quality when transforming a layer: fast (nearest-neighbour) or smooth (bilinear).");
+      val("shading",
+          (m_transformationMode == Qt::FastTransformation) ? QStringLiteral("flat") : QStringLiteral("smooth"),
+          "Display shading for transformed layers: flat (nearest-neighbour) or smooth (bilinear).");
       {
         QString im;
         switch (m_interpolationMode) {
@@ -602,12 +611,11 @@
           m_cageGridCols(3),
           m_squareCageQuads(false),
           m_allowIntegerMoveOnly(true),
-          m_hasPerspective(true),
           m_binaryMasking(true),
           m_crosshair(true),
           m_showDocksAtStartup(false),
           m_liveConfigUpdate(false),
-          m_showOverviewMap(false),
+          m_showOverviewMap(true),
           m_showHistogram(true),
           m_windowSize("default"),
           m_version("public"),
@@ -630,6 +638,7 @@
     QString m_windowSize;
     QString m_version;
     QString m_path;
+    QString m_defaultConfigPath;
     QString m_githubBaseUrl;
     QString m_lamaModelPath;
     
@@ -645,7 +654,6 @@
     bool m_consoleDebugEnabled = false;
     QuadModel m_quadModel;
     QuadInterpolation m_quadInterpolation;
-    bool m_hasPerspective;
     bool m_binaryMasking;
     bool m_compactPolygonLayers = true;
     bool m_saveCageWarpCache = false;

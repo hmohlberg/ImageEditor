@@ -163,7 +163,6 @@ ConfigDialog::ConfigDialog(QWidget* parent)
     connect(closeBtn,   &QPushButton::clicked, this, &QDialog::accept);
 
     loadFromStyle();
-    updateTitle();
 
     m_liveUpdateTimer = new QTimer(this);
     m_liveUpdateTimer->setSingleShot(true);
@@ -218,10 +217,6 @@ QWidget* ConfigDialog::buildMainTab()
     row(tr("Window size"), m_windowSize,
         tr("Initial window size at startup: default, maximum, fullscreen, or predefined mni layout."));
 
-    m_perspective = new QCheckBox;
-    row(tr("Perspective mode"), m_perspective,
-        tr("Enables perspective transformation mode for image layers."));
-
     m_binaryMasking = new QCheckBox;
     row(tr("Binary masking"), m_binaryMasking,
         tr("Restricts mask values to 0 or 1 (binary on/off) instead of continuous values."));
@@ -240,7 +235,15 @@ QWidget* ConfigDialog::buildMainTab()
 
     m_showDocksAtStartup = new QCheckBox;
     row(tr("Show docks at startup"), m_showDocksAtStartup,
-        tr("Show all dock panels automatically when the application starts."));
+        tr("Open the configured dock panels when the application starts."));
+
+    m_showOverviewMap = new QCheckBox;
+    row(tr("Show Overview dock"), m_showOverviewMap,
+        tr("Include the Overview panel when opening the docks."));
+
+    m_showHistogram = new QCheckBox;
+    row(tr("Show Color Correction dock"), m_showHistogram,
+        tr("Include the histogram and color correction panel when opening the docks."));
 
     m_liveConfigUpdate = new QCheckBox;
     row(tr("Apply changes immediately"), m_liveConfigUpdate,
@@ -522,10 +525,11 @@ QWidget* ConfigDialog::buildImageLayerTab()
     row(tr("Handle radius"), m_handleRadius,
         tr("Radius of the rotation and scale transform handles in pixels."));
 
-    m_transformMode = new QComboBox;
-    m_transformMode->addItems({"fast", "smooth"});
-    row(tr("Transformation mode"), m_transformMode,
-        tr("Rendering quality when transforming a layer: fast (nearest-neighbour) or smooth (bilinear)."));
+    m_shading = new QComboBox;
+    m_shading->addItem(tr("flat"), int(Qt::FastTransformation));
+    m_shading->addItem(tr("smooth"), int(Qt::SmoothTransformation));
+    row(tr("Shading"), m_shading,
+        tr("Display filtering for transformed layers: flat (nearest-neighbour) or smooth (bilinear)."));
 
     m_interpMode = new QComboBox;
     m_interpMode->addItems({"nearest", "linear", "bicubic"});
@@ -601,6 +605,7 @@ QWidget* ConfigDialog::buildModelsTab()
 
 void ConfigDialog::loadFromStyle()
 {
+    updateTitle();
     const EditorStyle& s = EditorStyle::instance();
 
     // Main
@@ -609,12 +614,13 @@ void ConfigDialog::loadFromStyle()
         int idx = m_windowSize->findText(s.windowSize());
         m_windowSize->setCurrentIndex(idx >= 0 ? idx : 0);
     }
-    m_perspective->setChecked(s.hasPerspective());
     m_binaryMasking->setChecked(s.binaryMasking());
     m_compactPolygonLayers->setChecked(s.compactPolygonLayers());
     m_saveCageWarpCache->setChecked(s.saveCageWarpCache());
     m_crosshair->setChecked(s.crosshair());
     m_showDocksAtStartup->setChecked(s.showDocksAtStartup());
+    m_showOverviewMap->setChecked(s.showOverviewMap());
+    m_showHistogram->setChecked(s.showHistogram());
     m_liveConfigUpdate->setChecked(s.liveConfigUpdate());
     m_cursorSize->setValue(s.cursorSize());
     m_cursorFillColor->setText(s.cursorFillColor().name());
@@ -679,10 +685,7 @@ void ConfigDialog::loadFromStyle()
     m_overlayOpacity->setValue(s.layerOverlayOpacity());
     m_rotationStep->setValue(s.rotationSingleStep());
     m_handleRadius->setValue(s.handleRadius());
-    {
-        int idx = m_transformMode->findText(s.transformationMode() == Qt::FastTransformation ? "fast" : "smooth");
-        m_transformMode->setCurrentIndex(idx >= 0 ? idx : 0);
-    }
+    m_shading->setCurrentIndex(m_shading->findData(int(s.transformationMode())));
     {
         QString im;
         switch (s.interpolationMode()) {
@@ -702,12 +705,13 @@ void ConfigDialog::applyToStyle()
     // Main
     s.setLoggingEnabled(m_enableLogging->isChecked());
     s.setWindowSize(m_windowSize->currentText());
-    s.setHasPerspective(m_perspective->isChecked());
     s.setBinaryMasking(m_binaryMasking->isChecked());
     s.setCompactPolygonLayers(m_compactPolygonLayers->isChecked());
     s.setSaveCageWarpCache(m_saveCageWarpCache->isChecked());
     s.setCrosshair(m_crosshair->isChecked());
     s.setShowDocksAtStartup(m_showDocksAtStartup->isChecked());
+    s.setShowOverviewMap(m_showOverviewMap->isChecked());
+    s.setShowHistogram(m_showHistogram->isChecked());
     s.setLiveConfigUpdate(m_liveConfigUpdate->isChecked());
     s.setCursorSize(m_cursorSize->value());
     { QColor c(m_cursorFillColor->text());   if (c.isValid()) s.setCursorFillColor(c); }
@@ -757,8 +761,7 @@ void ConfigDialog::applyToStyle()
     s.setLayerOverlayOpacity(m_overlayOpacity->value());
     s.setRotationSingleStep(m_rotationStep->value());
     s.setHandleRadius(m_handleRadius->value());
-    s.setTransformationMode(m_transformMode->currentText() == "fast"
-                            ? Qt::FastTransformation : Qt::SmoothTransformation);
+    s.setTransformationMode(static_cast<Qt::TransformationMode>(m_shading->currentData().toInt()));
     {
         const QString im = m_interpMode->currentText();
         if (im == "nearest")      s.setInterpolationMode(EditorStyle::InterpolationMode::Nearest);
@@ -781,7 +784,7 @@ void ConfigDialog::done(int result)
 
 void ConfigDialog::updateTitle()
 {
-    const QString path = EditorStyle::instance().path();
+    const QString path = EditorStyle::instance().activeConfigPath();
     if (path.isEmpty())
         setWindowTitle(tr("Configuration"));
     else
@@ -820,7 +823,6 @@ void ConfigDialog::onLoad()
     const bool live = m_liveConfigUpdate->isChecked();
     EditorStyle::instance().load(path);
     loadFromStyle();
-    updateTitle();
     if (live || m_liveConfigUpdate->isChecked()) {
         m_liveUpdateTimer->stop();
         emit settingsApplied();

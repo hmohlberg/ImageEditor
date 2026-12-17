@@ -314,9 +314,23 @@ make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu)
 
 | Option | Default | Description |
 | :--- | :--- | :--- |
+| `INSTITUTE` | empty | Select `MNI` or `INM` for the external startup configuration. |
 | `WITH_TIFF` | `ON` | Enable BigTIFF/Pyramid TIFF support via libtiff. |
 | `WITH_HDF5` | `ON` | Enable HDF5 image viewer support. |
 | `BUILD_MACOS_BUNDLE` | `OFF` | Build a self-contained macOS `.app` bundle (macOS only). Used by `scripts/create_dmg.sh` to produce a distributable DMG. |
+
+Use `cmake -S . -B build -DINSTITUTE=MNI` to select `config/config-mni.ini`
+or `-DINSTITUTE=INM` to select `config/config-inm.ini`. On first use, ImageEditor
+copies the available profile to Qt's per-user application configuration directory,
+typically `${XDG_CONFIG_HOME:-$HOME/.config}/ImageEditor/` on Linux and WSL or
+`~/Library/Preferences/ImageEditor/` on macOS. Edit that copy and restart ImageEditor
+to apply changes. Subsequent builds and launches preserve the user's profile.
+
+Standalone installations ship the template in `${CMAKE_INSTALL_SYSCONFDIR}/ImageEditor/`.
+A macOS app bundle ships it in `Contents/Resources/config/`. Local builds can
+initialize from the source checkout or an existing profile beside the executable.
+If no profile is available, ImageEditor uses its built-in defaults. In GUI and
+batch mode, `--config <file>` overrides individual settings from the profile.
 
 Example — build without HDF5:
 ```bash
@@ -377,7 +391,7 @@ To run the editor without a GUI (e.g., via SSH on a server), use the `--batch` f
 | `--project <json>` | Path to input JSON project file. Use `none` to suppress project loading. |
 | `-o, --output <file>` | Path to output image file. Providing this option automatically enables batch mode. |
 | `--class <file>` | Path to input image class file. |
-| `--config <file>` | Path to a config file. |
+| `--config <file>` | Path to an INI file overriding the startup defaults. |
 | `--batch` | Run in batch mode (no GUI). |
 | `--gui` | Force GUI mode even when no input is provided. |
 | `--docks` | Show the Overview, Layers, and Undo History docks at startup. |

@@ -290,13 +290,8 @@ MainWindow::MainWindow( const QJsonObject& options, QWidget* parent ) : QMainWin
                     options.value("verbose").toBool());
     createToolbars();
     createDockWidgets();
-    const bool showDocksRequested = options.value("showDocks").toBool();
-    if ( showDocksRequested || EditorStyle::instance().showDocksAtStartup() ) {
-        if ( showDocksRequested || EditorStyle::instance().showOverviewMap() ) m_overviewDock->show();
-        if ( EditorStyle::instance().showHistogram() && m_histogramDock ) m_histogramDock->show();
-        m_layerDock->show();
-        m_historyDock->show();
-    }
+    if (options.value("showDocks").toBool() || EditorStyle::instance().showDocksAtStartup())
+        toggleDocks(true);
 
     // >>>
     // Defer image/project loading and the optional project-assignment dialog until
@@ -2259,20 +2254,16 @@ void MainWindow::createDockWidgets()
    m_layerList->setDefaultDropAction(Qt::MoveAction);
    m_layerDock->setWidget(m_layerList);
    // color correction + histogram dock — sits directly below overview
-   if (EditorStyle::instance().showHistogram()) {
-       m_histogramWidget = new HistogramWidget;
-       m_histogramWidget->setBrightness(EditorStyle::instance().brightness());
-       m_histogramWidget->setContrast(EditorStyle::instance().contrast());
-       m_histogramDock = new QDockWidget(tr("Color Correction"), this);
-       m_histogramDock->setAllowedAreas(Qt::RightDockWidgetArea);
-       m_histogramDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
-       m_histogramDock->setWidget(m_histogramWidget);
-       addDockWidget(Qt::RightDockWidgetArea, m_histogramDock);
-       splitDockWidget(m_overviewDock, m_histogramDock, Qt::Vertical);
-       splitDockWidget(m_histogramDock, m_layerDock, Qt::Vertical);
-   } else {
-       splitDockWidget(m_overviewDock, m_layerDock, Qt::Vertical);
-   }
+   m_histogramWidget = new HistogramWidget;
+   m_histogramWidget->setBrightness(EditorStyle::instance().brightness());
+   m_histogramWidget->setContrast(EditorStyle::instance().contrast());
+   m_histogramDock = new QDockWidget(tr("Color Correction"), this);
+   m_histogramDock->setAllowedAreas(Qt::RightDockWidgetArea);
+   m_histogramDock->setFeatures(QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable);
+   m_histogramDock->setWidget(m_histogramWidget);
+   addDockWidget(Qt::RightDockWidgetArea, m_histogramDock);
+   splitDockWidget(m_overviewDock, m_histogramDock, Qt::Vertical);
+   splitDockWidget(m_histogramDock, m_layerDock, Qt::Vertical);
    for ( Layer* layer : m_imageView->layers() ) {
     QListWidgetItem* item = new QListWidgetItem(layer->name(), m_layerList);
     item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
@@ -2784,10 +2775,11 @@ void MainWindow::toggleDocks(bool show)
           dock->show();
       m_docksToRestore.clear();
   } else {
-      m_overviewDock->show();
+      const auto& style = EditorStyle::instance();
+      m_overviewDock->setVisible(style.showOverviewMap());
       m_historyDock->show();
       m_layerDock->show();
-      if (m_histogramDock && EditorStyle::instance().showHistogram()) m_histogramDock->show();
+      m_histogramDock->setVisible(style.showHistogram());
   }
 }
 
@@ -4108,19 +4100,6 @@ void MainWindow::createToolbars()
         "<b>Mirror</b> — flip horizontally or vertically<br>"
         "<b>Perspective</b> — apply a four-corner perspective warp<br>"
         "<b>Cage warp</b> — deform with a freeform control-point mesh");
-    if ( !EditorStyle::instance().hasPerspective() ) {
-      // disable entries (4=Perpective)
-      const int perspectiveIndex = m_transformLayerItem->findText("Perspective");
-      auto *model = qobject_cast<QStandardItemModel*>(m_transformLayerItem->model());
-      if ( model && perspectiveIndex >= 0 ) {
-        if ( QStandardItem *item = model->item(perspectiveIndex) ) {
-          item->setFlags(item->flags() & ~(Qt::ItemIsEnabled | Qt::ItemIsSelectable));
-        }
-      }
-      m_transformLayerItem->view()->setItemDelegate(
-          new ComboItemDelegate(perspectiveIndex, m_transformLayerItem->view()));
-    }
-    // >>>
     m_layerToolbar->addWidget(m_transformLayerItem);
     connect(m_transformLayerItem, &QComboBox::currentTextChanged, this, [this](const QString& text){
     
@@ -4881,12 +4860,21 @@ void MainWindow::showConfig()
           }
       }
 
-      if (m_layerDock->isVisible()) {
-          if (m_overviewDock && style.showOverviewMap() != previous.showOverviewMap())
-              m_overviewDock->setVisible(style.showOverviewMap());
-          if (m_histogramDock && style.showHistogram() != previous.showHistogram())
-              m_histogramDock->setVisible(style.showHistogram());
-      }
+      const bool docksOpen = m_showDockWidgets->isChecked();
+      const bool restoringDocks = !m_docksToRestore.isEmpty();
+      const auto applyDockPreference = [this, docksOpen, restoringDocks](QDockWidget* dock, bool enabled) {
+          if (docksOpen) {
+              dock->setVisible(enabled);
+          } else if (restoringDocks) {
+              m_docksToRestore.removeAll(dock);
+              if (enabled)
+                  m_docksToRestore.append(dock);
+          }
+      };
+      if (style.showOverviewMap() != previous.showOverviewMap())
+          applyDockPreference(m_overviewDock, style.showOverviewMap());
+      if (style.showHistogram() != previous.showHistogram())
+          applyDockPreference(m_histogramDock, style.showHistogram());
 
       if (style.brightness() != previous.brightness() || style.contrast() != previous.contrast()) {
           const int brightness = style.brightness();
@@ -4914,6 +4902,8 @@ void MainWindow::showConfig()
 
       m_crosshairAction->setChecked(style.crosshair());
       m_rotationLayerAngleSpin->setSingleStep(style.rotationSingleStep());
+      if (style.transformationMode() != previous.transformationMode())
+          m_imageView->updateLayerTransformModes();
       for (auto* item : m_imageView->getScene()->items()) {
           if (auto* cp = dynamic_cast<CageControlPointItem*>(item))
               cp->refreshStyle();

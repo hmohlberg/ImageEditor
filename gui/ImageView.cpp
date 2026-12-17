@@ -2017,12 +2017,14 @@ bool ImageView::event( QEvent* e )
 void ImageView::updateLayerTransformModes()
 {
     if ( !scene() ) return;
-    const Qt::TransformationMode mode = transform().m11() < 1.0
-        ? Qt::SmoothTransformation
-        : Qt::FastTransformation;
-    for ( auto* item : scene()->items() ) {
-        if ( auto* px = dynamic_cast<QGraphicsPixmapItem*>(item) )
-            px->setTransformationMode(mode);
+    const auto zoomMode = transform().m11() < 1.0 ? Qt::SmoothTransformation : Qt::FastTransformation;
+    const auto layerMode = EditorStyle::instance().transformationMode();
+    for (auto* item : scene()->items()) {
+        auto* pixmap = dynamic_cast<QGraphicsPixmapItem*>(item);
+        if (!pixmap)
+            continue;
+        const auto* layer = dynamic_cast<const LayerItem*>(pixmap);
+        pixmap->setTransformationMode(layer && layer->getType() != LayerItem::MainImage ? layerMode : zoomMode);
     }
 }
 

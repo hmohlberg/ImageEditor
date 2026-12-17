@@ -280,6 +280,45 @@ static bool isPathWritable( const QString &path ) {
 }
 
 
+static QString instituteConfigPath()
+{
+#ifdef IMAGEEDITOR_INSTITUTE_CONFIG
+    const auto name = QStringLiteral(IMAGEEDITOR_INSTITUTE_CONFIG);
+    const auto location = QStandardPaths::AppConfigLocation;
+    const auto directory = QStandardPaths::writableLocation(location);
+    const QString userProfile = directory.isEmpty() ? QString() : QDir(directory).filePath(name);
+
+    const QFileInfo existingProfile(userProfile);
+    if (existingProfile.isFile() && existingProfile.isReadable())
+        return userProfile;
+
+    const QDir applicationDir(QCoreApplication::applicationDirPath());
+    QStringList templates{QStandardPaths::locate(location, name)};
+#ifdef MACOS_BUNDLE_BUILD
+    templates << applicationDir.filePath(QStringLiteral("../Resources/config/") + name);
+#else
+    templates << applicationDir.filePath(QStringLiteral(IMAGEEDITOR_INSTITUTE_INSTALL_DIR "/") + name)
+              << applicationDir.filePath(QStringLiteral("config/") + name)
+              << QDir(QStringLiteral(IMAGEEDITOR_INSTITUTE_SOURCE_DIR)).filePath(name);
+#endif
+    for (const QString& path : templates) {
+        const QFileInfo profile(path);
+        if (!profile.isFile() || !profile.isReadable())
+            continue;
+
+        // QFile::copy leaves a profile created by this or another launch intact.
+        if (!userProfile.isEmpty() && QDir().mkpath(directory)) {
+            QFile::copy(profile.absoluteFilePath(), userProfile);
+            const QFileInfo localProfile(userProfile);
+            if (localProfile.isFile() && localProfile.isReadable())
+                return userProfile;
+        }
+        return profile.absoluteFilePath();
+    }
+#endif
+    return {};
+}
+
 // ---------------------- Command Line Options ----------------------
 static QJsonObject parser( const QCoreApplication *app, int argc ) {
   QJsonObject obj;
@@ -302,7 +341,7 @@ static QJsonObject parser( const QCoreApplication *app, int argc ) {
   parser.addOption(batchOption);
   QCommandLineOption guiOption("gui", "Run the application in GUI mode, even if no input has been provided.");
   parser.addOption(guiOption);
-  QCommandLineOption configFileOption(QStringList() << "config", "Path to config file.", "file");
+  QCommandLineOption configFileOption(QStringList() << "config", "Path to a config file overriding the startup defaults.", "file");
   parser.addOption(configFileOption);
   // QCommandLineOption updateLayerOption("update-layer", "Update layer mask generated from a polygon.");
   // parser.addOption(updateLayerOption);
@@ -360,16 +399,20 @@ static QJsonObject parser( const QCoreApplication *app, int argc ) {
    qCritical() << "Error: Missing path to image file and history file. Need at least one!";
    parser.showHelp();
   }
-  // pre-load config so github:// expansion uses the configured base URL
-  {
-    const QStringList args = app->arguments();
-    for ( int i = 1; i < args.size() - 1; ++i ) {
-      if ( args[i] == "--config" ) {
-        EditorStyle::instance().load(args[i + 1]);
-        break;
-      }
+  // Load before expanding github:// paths in either GUI or batch mode.
+  const QString configPath = parser.value(configFileOption);
+  if (!configPath.isEmpty()) {
+    const QFileInfo config(configPath);
+    if (!config.isFile() || !config.isReadable()) {
+      printError(QString("Cannot read config file '%1'.").arg(configPath));
+      exit(1);
     }
   }
+  const QString defaultsPath = instituteConfigPath();
+  auto& style = EditorStyle::instance();
+  style.setDefaultConfigPath(defaultsPath);
+  if (!configPath.isEmpty() || !defaultsPath.isEmpty())
+    style.load(configPath);
 
   // --- Set variables ---
   {
@@ -477,7 +520,7 @@ static QJsonObject parser( const QCoreApplication *app, int argc ) {
     }
   }
   obj["saveJSONPath"] = parser.value(saveJSONOption);
-  obj["configPath"] = parser.value(configFileOption);
+  obj["configPath"] = configPath;
   obj["save-intermediate"] = parser.value(intermediateOption);
   if ( parser.isSet(intermediateOption) ) {
     QString intermediateFile = obj["save-intermediate"].toString();
@@ -808,16 +851,7 @@ int main( int argc, char *argv[] )
       app->setApplicationName("ImageEditor");
       app->setApplicationVersion(APP_VERSION);
       QJsonObject parsedOptions = parser(app,argc);
-      const QString configPath = parsedOptions.value("configPath").toString();
-      const bool useConfigCageSettings = !configPath.isEmpty();
-      if (useConfigCageSettings) {
-          const QFileInfo config(configPath);
-          if (!config.isFile() || !config.isReadable()) {
-              printError(QString("Cannot read config file '%1'.").arg(configPath));
-              return 1;
-          }
-          EditorStyle::instance().load(configPath);
-      }
+      const bool useConfigCageSettings = !parsedOptions.value("configPath").toString().isEmpty();
       QString imagePath = parsedOptions.value("imagePath").toString("");
       QString historyPath = parsedOptions.value("historyPath").toString("");
       const bool projectNone = parsedOptions.value("projectNone").toBool();
@@ -1037,11 +1071,6 @@ int main( int argc, char *argv[] )
       Config::noOpenGL = true;
       Config::gpuCageWarpProcessing = false;
       EditorStyle::instance().setUseGPU(false);
-    }
-    // --- load config file ---
-    QString configPath = parsedOptions.value("configPath").toString("");
-    if ( !configPath.isEmpty() ) {
-      EditorStyle::instance().load(configPath);
     }
     setEnlargedStandardCursor(EditorStyle::instance().cursorSize(),
                EditorStyle::instance().cursorFillColor(),EditorStyle::instance().cursorBorderColor());
